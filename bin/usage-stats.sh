@@ -1,7 +1,7 @@
 #!/data/data/com.termux/files/usr/bin/bash
 # ==============================================================================
 # AI Usage Statistics - Token & Request Counter
-# Command: ai usage [--opencode|--agy|--all]
+# Command: ai usage [--opencode|--agy|--cmdcode|--all]
 # ==============================================================================
 
 PREFIX="${PREFIX:-/data/data/com.termux/files/usr}"
@@ -453,6 +453,204 @@ print(f"  {BOLD}Transcripts Tersimpan{RESET}: {fmt(len(transcripts))}")
 PYEOF
 }
 
+# ── Command Code Stats ────────────────────────────────────────────────────────
+
+show_cmdcode_stats() {
+    local projects_dir="$HOME/.commandcode/projects"
+
+    echo -e "\n${BOLD}${YELLOW}┌─────────────────────────────────────────┐${RESET}"
+    echo -e "${BOLD}${YELLOW}│      Command Code Usage Statistics      │${RESET}"
+    echo -e "${BOLD}${YELLOW}└─────────────────────────────────────────┘${RESET}\n"
+
+    if [ ! -d "$projects_dir" ]; then
+        echo -e "  ${RED}✗ Direktori Command Code tidak ditemukan:${RESET} $projects_dir"
+        return 1
+    fi
+
+    python3 - "$projects_dir" "$DAYS" << 'PYEOF'
+import sys, os, glob, json, datetime
+
+projects_dir = sys.argv[1]
+days         = int(sys.argv[2]) if len(sys.argv) > 2 and str(sys.argv[2]).isdigit() else 14
+
+BOLD    = "\033[1m"
+GREEN   = "\033[32m"
+YELLOW  = "\033[33m"
+CYAN    = "\033[36m"
+MAGENTA = "\033[35m"
+DIM     = "\033[2m"
+RESET   = "\033[0m"
+
+def fmt(n):
+    if not n: return "0"
+    n = int(n)
+    if n >= 1_000_000: return f"{n/1_000_000:.2f}M"
+    if n >= 1_000:     return f"{n/1_000:.1f}K"
+    return str(n)
+
+def bar(value, max_value, width=18):
+    if not max_value or value <= 0:
+        return ""
+    n = int(round(value / max_value * width))
+    return "█" * max(n, 1)
+
+def parse_day(ts_val, created_ms=None):
+    if ts_val:
+        try:
+            dt = datetime.datetime.fromisoformat(str(ts_val).replace("Z", "+00:00"))
+            return dt.astimezone().date()
+        except Exception:
+            pass
+    if created_ms:
+        try:
+            return datetime.datetime.fromtimestamp(int(created_ms) / 1000).date()
+        except Exception:
+            pass
+    return None
+
+session_files = [
+    p for p in glob.glob(os.path.join(projects_dir, "*", "*.jsonl"))
+    if not p.endswith(".checkpoints.jsonl")
+]
+
+total_reqs        = 0
+active_sessions   = 0
+total_input       = 0
+total_output      = 0
+total_cache_read  = 0
+total_cache_write = 0
+total_cost        = 0.0
+first_day         = None
+last_day          = None
+
+daily  = {}
+models = {}
+cutoff = datetime.date.today() - datetime.timedelta(days=days - 1)
+
+for sf in session_files:
+    meta_model = None
+    meta_path = sf[:-6] + ".meta.json"
+    if os.path.exists(meta_path):
+        try:
+            with open(meta_path, "r", errors="replace") as mf:
+                meta_model = json.load(mf).get("model")
+        except Exception:
+            pass
+
+    session_has_usage = False
+    try:
+        with open(sf, "r", errors="replace") as f:
+            for line in f:
+                try:
+                    d = json.loads(line)
+                except Exception:
+                    continue
+                if d.get("type") != "message":
+                    continue
+                usage = d.get("usage")
+                if not isinstance(usage, dict):
+                    continue
+
+                msg = d.get("message")
+                created_ms = None
+                if isinstance(msg, dict):
+                    meta = msg.get("meta")
+                    if isinstance(meta, dict):
+                        created_ms = meta.get("createdAt")
+
+                in_tok  = int(usage.get("inputTokens") or usage.get("input_tokens") or 0)
+                out_tok = int(usage.get("outputTokens") or usage.get("output_tokens") or 0)
+                cache_r = int(usage.get("cacheReadTokens") or usage.get("cache_read_tokens") or 0)
+                cache_w = int(usage.get("cacheWriteTokens") or usage.get("cache_write_tokens") or 0)
+                cost    = float(usage.get("costUsd") or usage.get("cost") or 0.0)
+
+                total_reqs        += 1
+                total_input       += in_tok
+                total_output      += out_tok
+                total_cache_read  += cache_r
+                total_cache_write += cache_w
+                total_cost        += cost
+                session_has_usage  = True
+
+                day = parse_day(d.get("timestamp"), created_ms)
+                if day is not None:
+                    if first_day is None or day < first_day:
+                        first_day = day
+                    if last_day is None or day > last_day:
+                        last_day = day
+                    if day >= cutoff:
+                        rec = daily.setdefault(day, {"reqs": 0, "in": 0, "out": 0, "cost": 0.0})
+                        rec["reqs"] += 1
+                        rec["in"]   += in_tok
+                        rec["out"]  += out_tok
+                        rec["cost"] += cost
+
+                raw_model = d.get("model") or meta_model or "unknown"
+                if isinstance(raw_model, dict):
+                    model_name = raw_model.get("id") or raw_model.get("model") or "unknown"
+                else:
+                    model_name = str(raw_model)
+
+                mrec = models.setdefault(model_name, {"reqs": 0, "in": 0, "out": 0})
+                mrec["reqs"] += 1
+                mrec["in"]   += in_tok
+                mrec["out"]  += out_tok
+    except Exception:
+        pass
+
+    if session_has_usage:
+        active_sessions += 1
+
+if total_reqs == 0:
+    print(f"  {DIM}(tidak ada data pemakaian Command Code){RESET}")
+    sys.exit(0)
+
+print(f"  {BOLD}Requests        {RESET}: {CYAN}{fmt(total_reqs)}{RESET}  ({fmt(active_sessions)} sesi)")
+print(f"  {BOLD}Tokens          {RESET}: {GREEN}{fmt(total_input + total_output)}{RESET}")
+print(f"  {BOLD}  ├─ Input      {RESET}: {fmt(total_input)}")
+print(f"  {BOLD}  ├─ Output     {RESET}: {fmt(total_output)}")
+print(f"  {BOLD}  ├─ Cache Read {RESET}: {DIM}{fmt(total_cache_read)}{RESET}")
+print(f"  {BOLD}  └─ Cache Write{RESET}: {DIM}{fmt(total_cache_write)}{RESET}")
+if total_cost > 0:
+    print(f"  {BOLD}Cost            {RESET}: {YELLOW}${total_cost:.4f}{RESET}")
+else:
+    print(f"  {BOLD}Cost            {RESET}: {DIM}Free/No data{RESET}")
+if first_day and last_day:
+    print(f"  {BOLD}Rentang Data    {RESET}: {DIM}{first_day.isoformat()} → {last_day.isoformat()}{RESET}")
+
+# ── Per-day breakdown ─────────────────────────────────────────────────
+print(f"\n  {BOLD}Per-Hari ({days} hari terakhir):{RESET}")
+ordered = []
+for offset in range(days):
+    day = datetime.date.today() - datetime.timedelta(days=offset)
+    ordered.append((day, daily.get(day, {"reqs": 0, "in": 0, "out": 0, "cost": 0.0})))
+max_total = max((r["in"] + r["out"]) for _, r in ordered) or 1
+print(f"  {DIM}{'Tanggal':<12} {'Req':>5} {'Input':>9} {'Output':>9} {'Total':>9} {'Cost':>9}{RESET}")
+print(f"  {DIM}{'─'*12} {'─'*5} {'─'*9} {'─'*9} {'─'*9} {'─'*9}{RESET}")
+for day, r in ordered:
+    total = r["in"] + r["out"]
+    cost_str = f"${r['cost']:.4f}" if r["cost"] > 0 else "-"
+    print(f"  {day.isoformat():<12} {CYAN}{fmt(r['reqs']):>5}{RESET} {fmt(r['in']):>9} {fmt(r['out']):>9} "
+          f"{GREEN}{fmt(total):>9}{RESET} {YELLOW}{cost_str:>9}{RESET} {MAGENTA}{bar(total, max_total)}{RESET}")
+sum_reqs  = sum(r["reqs"] for _, r in ordered)
+sum_total = sum(r["in"] + r["out"] for _, r in ordered)
+sum_cost  = sum(r["cost"] for _, r in ordered)
+cost_total = f"${sum_cost:.4f}" if sum_cost > 0 else "-"
+print(f"  {DIM}{'─'*12} {'─'*5} {'─'*9} {'─'*9} {'─'*9} {'─'*9}{RESET}")
+print(f"  {BOLD}{'SUBTOTAL':<12} {fmt(sum_reqs):>5} {'':>9} {'':>9} {fmt(sum_total):>9} {cost_total:>9}{RESET}")
+
+# ── Per-Model Breakdown ───────────────────────────────────────────────
+if models:
+    sorted_models = sorted(models.items(), key=lambda kv: kv[1]["reqs"], reverse=True)[:10]
+    print(f"\n  {BOLD}Per-Model Breakdown:{RESET}")
+    print(f"  {DIM}{'Model':<35} {'Requests':>10} {'Input':>10} {'Output':>10}{RESET}")
+    print(f"  {DIM}{'─'*35} {'─'*10} {'─'*10} {'─'*10}{RESET}")
+    for model_name, mr in sorted_models:
+        label = model_name[:34]
+        print(f"  {label:<35} {CYAN}{fmt(mr['reqs']):>10}{RESET} {fmt(mr['in']):>10} {fmt(mr['out']):>10}")
+PYEOF
+}
+
 # ── Main ──────────────────────────────────────────────────────────────────────
 
 show_header() {
@@ -468,30 +666,33 @@ TARGET="all"
 
 while [ $# -gt 0 ]; do
     case "$1" in
-        --opencode|oc|opencode) TARGET="opencode" ;;
-        --agy|agy|antigravity)  TARGET="agy" ;;
-        --all|all)              TARGET="all" ;;
-        --days)                 shift; DAYS="${1:-14}" ;;
-        --days=*)               DAYS="${1#*=}" ;;
+        --opencode|oc|opencode)          TARGET="opencode" ;;
+        --agy|agy|antigravity)           TARGET="agy" ;;
+        --cmdcode|cmdcode|commandcode|cc) TARGET="cmdcode" ;;
+        --all|all)                       TARGET="all" ;;
+        --days)                          shift; DAYS="${1:-14}" ;;
+        --days=*)                        DAYS="${1#*=}" ;;
         --help|-h|help)
             echo -e "
 ${BOLD}ai usage${RESET} — Lihat statistik pemakaian token & request AI
 
 ${BOLD}Usage:${RESET}
-  ai usage                 # Tampilkan semua (OpenCode + AGY), 14 hari terakhir
+  ai usage                 # Tampilkan semua (OpenCode + AGY + Command Code), 14 hari terakhir
   ai usage --opencode      # Hanya OpenCode
   ai usage --agy           # Hanya Antigravity CLI
+  ai usage --cmdcode       # Hanya Command Code
   ai usage --days 7        # Batasi statistik harian ke N hari terakhir
 
 ${BOLD}Data sumber:${RESET}
-  OpenCode : ~/.local/share/opencode/opencode.db (kolom time_created)
-  AGY      : ~/.gemini/antigravity-cli/brain/*/.system_generated/logs/transcript_full.jsonl
+  OpenCode     : ~/.local/share/opencode/opencode.db (kolom time_created)
+  AGY          : ~/.gemini/antigravity-cli/brain/*/.system_generated/logs/transcript_full.jsonl
+  Command Code : ~/.commandcode/projects/*/*.jsonl
 "
             exit 0
             ;;
         *)
             echo -e "${RED}Opsi tidak dikenal: $1${RESET}"
-            echo "Gunakan: ai usage [--opencode|--agy|--all] [--days N] [--help]"
+            echo "Gunakan: ai usage [--opencode|--agy|--cmdcode|--all] [--days N] [--help]"
             exit 1
             ;;
     esac
@@ -506,7 +707,8 @@ show_header
 case "$TARGET" in
     opencode) show_opencode_stats ;;
     agy)      show_agy_stats ;;
-    *)        show_opencode_stats; show_agy_stats ;;
+    cmdcode)  show_cmdcode_stats ;;
+    *)        show_opencode_stats; show_agy_stats; show_cmdcode_stats ;;
 esac
 
 echo ""
