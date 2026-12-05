@@ -1,7 +1,7 @@
 #!/data/data/com.termux/files/usr/bin/bash
 # ==============================================================================
 # AI Usage Statistics - Token & Request Counter
-# Command: ai usage [--opencode|--agy|--cmdcode|--all]
+# Command: ai usage [targets] [--days N] [watch] [--interval N]
 # ==============================================================================
 
 PREFIX="${PREFIX:-/data/data/com.termux/files/usr}"
@@ -40,10 +40,16 @@ else:
 # ── OpenCode Stats ────────────────────────────────────────────────────────────
 
 show_opencode_stats() {
+    local oc_mode="${1:-both}"
     local db="$HOME/.local/share/opencode/opencode.db"
+    local title="OpenCode Usage Statistics"
+    case "$oc_mode" in
+        v2) title="OpenCode v2 (oc2) Usage Stats" ;;
+        v1) title="OpenCode v1 (oc1) Usage Stats" ;;
+    esac
 
     echo -e "\n${BOLD}${CYAN}┌─────────────────────────────────────────┐${RESET}"
-    echo -e "${BOLD}${CYAN}│        OpenCode Usage Statistics        │${RESET}"
+    printf "${BOLD}${CYAN}│ %-39s │${RESET}\n" "$title"
     echo -e "${BOLD}${CYAN}└─────────────────────────────────────────┘${RESET}\n"
 
     if [ ! -f "$db" ]; then
@@ -51,11 +57,12 @@ show_opencode_stats() {
         return 1
     fi
 
-    python3 - "$db" "$DAYS" << 'PYEOF'
+    python3 - "$db" "$DAYS" "$oc_mode" << 'PYEOF'
 import sys, sqlite3, json, datetime
 
-db   = sys.argv[1]
-days = int(sys.argv[2]) if len(sys.argv) > 2 and str(sys.argv[2]).isdigit() else 14
+db      = sys.argv[1]
+days    = int(sys.argv[2]) if len(sys.argv) > 2 and str(sys.argv[2]).isdigit() else 14
+oc_mode = sys.argv[3] if len(sys.argv) > 3 else "both"
 try:
     conn = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
 except Exception as e:
@@ -225,26 +232,32 @@ totals_v1 = None
 if not V2_SOURCE and not V1_SOURCE:
     print(f"  {RED}✗ Tidak ada tabel pesan (message/session_message) di database.{RESET}")
 else:
-    if V2_SOURCE:
-        print(f"  {BOLD}{CYAN}── v2 · session_message (aktif) ──{RESET}")
-        totals_v2 = fetch_totals(V2_SOURCE)
-        print_totals(totals_v2)
-        print_daily(V2_SOURCE, show_empty_table=True)
-        print_models(V2_SOURCE, MODEL_EXPR_V2)
+    if oc_mode in ("both", "v2"):
+        if V2_SOURCE:
+            print(f"  {BOLD}{CYAN}── v2 · session_message (aktif) ──{RESET}")
+            totals_v2 = fetch_totals(V2_SOURCE)
+            print_totals(totals_v2)
+            print_daily(V2_SOURCE, show_empty_table=True)
+            print_models(V2_SOURCE, MODEL_EXPR_V2)
+        elif oc_mode == "v2":
+            print(f"  {DIM}(belum ada data OpenCode v2 / tabel session_message){RESET}")
 
     # ── v1: legacy message ────────────────────────────────────────────
-    if V1_SOURCE:
-        if V2_SOURCE:
-            print()
-        print(f"  {BOLD}{YELLOW}── v1 · message (legacy; {V1_NOTE}) ──{RESET}")
-        totals_v1 = fetch_totals(V1_SOURCE)
-        print_totals(totals_v1)
-        if totals_v1[0] > 0:
-            print_daily(V1_SOURCE, show_empty_table=False)
-            print_models(V1_SOURCE, MODEL_EXPR_V1)
+    if oc_mode in ("both", "v1"):
+        if V1_SOURCE:
+            if V2_SOURCE and oc_mode == "both":
+                print()
+            print(f"  {BOLD}{YELLOW}── v1 · message (legacy; {V1_NOTE}) ──{RESET}")
+            totals_v1 = fetch_totals(V1_SOURCE)
+            print_totals(totals_v1)
+            if totals_v1[0] > 0:
+                print_daily(V1_SOURCE, show_empty_table=False)
+                print_models(V1_SOURCE, MODEL_EXPR_V1)
+        elif oc_mode == "v1":
+            print(f"  {DIM}(belum ada data OpenCode v1 / tabel message){RESET}")
 
 # ── Total gabungan (unik, tanpa duplikasi) ────────────────────────────
-if totals_v2 and totals_v1:
+if oc_mode == "both" and totals_v2 and totals_v1:
     g_req = totals_v2[0] + totals_v1[0]
     g_tok = totals_v2[2] + totals_v2[3] + totals_v1[2] + totals_v1[3]
     g_cost = float(totals_v2[6] or 0) + float(totals_v1[6] or 0)
@@ -662,53 +675,169 @@ show_header() {
 }
 
 DAYS=14
-TARGET="all"
+WATCH_MODE=false
+WATCH_ONCE=false
+INTERVAL=60
 
-while [ $# -gt 0 ]; do
-    case "$1" in
-        --opencode|oc|opencode)          TARGET="opencode" ;;
-        --agy|agy|antigravity)           TARGET="agy" ;;
-        --cmdcode|cmdcode|commandcode|cc) TARGET="cmdcode" ;;
-        --all|all)                       TARGET="all" ;;
-        --days)                          shift; DAYS="${1:-14}" ;;
-        --days=*)                        DAYS="${1#*=}" ;;
-        --help|-h|help)
-            echo -e "
+SHOW_OC2=false
+SHOW_OC1=false
+SHOW_AGY=false
+SHOW_CMDCODE=false
+HAS_EXPLICIT_TARGET=false
+
+add_target_token() {
+    local raw="$1"
+    local token
+    # Pisahkan berdasarkan koma (support "agy,oc2", "agy,", ",oc2", dll.)
+    local IFS=','
+    for token in $raw; do
+        # Trim whitespace
+        token="${token#"${token%%[![:space:]]*}"}"
+        token="${token%"${token##*[![:space:]]}"}"
+        [ -z "$token" ] && continue
+        token=$(printf '%s' "$token" | tr '[:upper:]' '[:lower:]')
+        HAS_EXPLICIT_TARGET=true
+        case "$token" in
+            --opencode|opencode|oc)
+                SHOW_OC2=true
+                SHOW_OC1=true
+                ;;
+            --oc2|oc2|oc-v2|opencode2|opencode-v2)
+                SHOW_OC2=true
+                ;;
+            --oc1|oc1|oc-v1|opencode1|opencode-v1)
+                SHOW_OC1=true
+                ;;
+            --agy|agy|antigravity)
+                SHOW_AGY=true
+                ;;
+            --cmdcode|cmdcode|commandcode|cc|--cc)
+                SHOW_CMDCODE=true
+                ;;
+            --all|all)
+                SHOW_OC2=true
+                SHOW_OC1=true
+                SHOW_AGY=true
+                SHOW_CMDCODE=true
+                ;;
+            *)
+                echo -e "${RED}Target tidak dikenal: $token${RESET}"
+                echo "Target valid: agy, oc2, oc1, oc (opencode), cmdcode (cc), all"
+                exit 1
+                ;;
+        esac
+    done
+}
+
+show_usage_help() {
+    echo -e "
 ${BOLD}ai usage${RESET} — Lihat statistik pemakaian token & request AI
 
 ${BOLD}Usage:${RESET}
-  ai usage                 # Tampilkan semua (OpenCode + AGY + Command Code), 14 hari terakhir
-  ai usage --opencode      # Hanya OpenCode
-  ai usage --agy           # Hanya Antigravity CLI
-  ai usage --cmdcode       # Hanya Command Code
-  ai usage --days 7        # Batasi statistik harian ke N hari terakhir
+  ai usage                     # Tampilkan semua (OpenCode + AGY + Command Code), 14 hari terakhir
+  ai usage agy                 # Hanya Antigravity CLI
+  ai usage oc2                 # Hanya OpenCode v2
+  ai usage oc1                 # Hanya OpenCode v1 (legacy)
+  ai usage oc                  # OpenCode v2 + v1
+  ai usage cmdcode             # Hanya Command Code (alias: cc)
+  ai usage agy,oc2             # Custom lebih dari satu (pisahkan koma: agy,oc2 atau agy, oc2)
+  ai usage --days 7            # Batasi statistik harian ke N hari terakhir
+  ai usage watch [targets]     # Live monitor real-time (refresh tiap 60s, Ctrl-C berhenti)
+  ai usage agy,oc2 --watch     # Live monitor khusus target tertentu
+  ai usage watch --interval 30 # Ubah interval refresh (minimal 5 detik)
 
 ${BOLD}Data sumber:${RESET}
   OpenCode     : ~/.local/share/opencode/opencode.db (kolom time_created)
   AGY          : ~/.gemini/antigravity-cli/brain/*/.system_generated/logs/transcript_full.jsonl
   Command Code : ~/.commandcode/projects/*/*.jsonl
 "
+}
+
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --only)
+            shift
+            [ -z "${1:-}" ] && { echo -e "${RED}Error: --only membutuhkan target.${RESET}"; exit 1; }
+            add_target_token "$1"
+            ;;
+        --only=*)
+            add_target_token "${1#*=}"
+            ;;
+        watch|--watch|-w)
+            WATCH_MODE=true
+            ;;
+        --once)
+            WATCH_ONCE=true
+            ;;
+        --interval|-i)
+            shift
+            INTERVAL="${1:-60}"
+            ;;
+        --interval=*)
+            INTERVAL="${1#*=}"
+            ;;
+        --days)
+            shift
+            DAYS="${1:-14}"
+            ;;
+        --days=*)
+            DAYS="${1#*=}"
+            ;;
+        --help|-h|help)
+            show_usage_help
             exit 0
             ;;
         *)
-            echo -e "${RED}Opsi tidak dikenal: $1${RESET}"
-            echo "Gunakan: ai usage [--opencode|--agy|--cmdcode|--all] [--days N] [--help]"
-            exit 1
+            add_target_token "$1"
             ;;
     esac
     shift
 done
 
+if [ "$HAS_EXPLICIT_TARGET" = "false" ]; then
+    SHOW_OC2=true
+    SHOW_OC1=true
+    SHOW_AGY=true
+    SHOW_CMDCODE=true
+fi
+
 case "$DAYS" in
     ''|*[!0-9]*|0) DAYS=14 ;;
 esac
 
-show_header
-case "$TARGET" in
-    opencode) show_opencode_stats ;;
-    agy)      show_agy_stats ;;
-    cmdcode)  show_cmdcode_stats ;;
-    *)        show_opencode_stats; show_agy_stats; show_cmdcode_stats ;;
+case "$INTERVAL" in
+    ''|*[!0-9]*) INTERVAL=60 ;;
 esac
+[ "$INTERVAL" -lt 5 ] && INTERVAL=5
 
-echo ""
+render_selected_usage() {
+    show_header
+    if [ "$SHOW_OC2" = "true" ] && [ "$SHOW_OC1" = "true" ]; then
+        show_opencode_stats "both"
+    elif [ "$SHOW_OC2" = "true" ]; then
+        show_opencode_stats "v2"
+    elif [ "$SHOW_OC1" = "true" ]; then
+        show_opencode_stats "v1"
+    fi
+    [ "$SHOW_AGY" = "true" ] && show_agy_stats
+    [ "$SHOW_CMDCODE" = "true" ] && show_cmdcode_stats
+    echo ""
+}
+
+if [ "$WATCH_MODE" = "true" ]; then
+    trap 'echo ""; exit 0' INT TERM
+    while true; do
+        if [ -t 1 ]; then
+            printf '\033[2J\033[H'
+        fi
+        now_str=$(date +"%H:%M:%S")
+        echo -e "${BOLD}${CYAN}ai usage watch${RESET}  ${now_str}  ${DIM}(live refresh tiap ${INTERVAL}s, Ctrl-C berhenti)${RESET}\n"
+        render_selected_usage
+        if [ "$WATCH_ONCE" = "true" ]; then
+            exit 0
+        fi
+        sleep "$INTERVAL"
+    done
+else
+    render_selected_usage
+fi
