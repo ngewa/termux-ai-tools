@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "project-brain": {
+      "command": "/data/data/com.termux/files/usr/bin/python3",
+      "args": [
+        "/data/data/com.termux/files/home/.gemini/config/plugins/agy-global-brain/brain_core/mcp_server.py"
+      ]
+    }
+  }
+}

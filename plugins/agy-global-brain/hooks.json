@@ -1,0 +1,23 @@
+{
+  "agy-global-brain-sync": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "bash /data/data/com.termux/files/home/.gemini/config/plugins/agy-global-brain/hooks/session-start.sh",
+        "timeout": 10
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "write_file|edit_file|replace",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash /data/data/com.termux/files/home/.gemini/config/plugins/agy-global-brain/hooks/post-tool-sync.sh",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}

@@ -510,4 +510,13 @@ if [ "$NEW_VER" = "error" ] || [ -z "$NEW_VER" ]; then
     exit 1
 fi
 log_ok "Antigravity CLI v${NEW_VER} berhasil dipasang (dengan auto-recovery saat self-update)!"
+
+# 7. Auto-install default AGY plugins (agy-fast & agy-global-brain)
+PLUGIN_INSTALLER="$SCRIPT_DIR/plugin-installer.sh"
+if [ -f "$PLUGIN_INSTALLER" ]; then
+    log_info "Memasang plugin default Antigravity CLI (agy-fast & agy-global-brain)..."
+    bash "$PLUGIN_INSTALLER" install agy-fast || log_warn "Lewati auto-install agy-fast (cek koneksi/git)."
+    bash "$PLUGIN_INSTALLER" install agy-global-brain || log_warn "Lewati auto-install agy-global-brain."
+fi
+
 log_info "Jalankan 'agy' di terminal Termux Anda."

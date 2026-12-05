@@ -587,6 +587,14 @@ def action_remove(name, target="all"):
                 print(f"\033[32m[OK]\033[0m [PLUGIN] '{name}' dinonaktifkan dari \033[1mOpenCode\033[0m (opencode.jsonc)")
                 removed_any = True
 
+    # Check if removing AGY Plugin bundle
+    if target in ("all", "agy"):
+        agy_pdir = os.path.join(AGY_PLUGINS_DIR, name)
+        if os.path.isdir(agy_pdir):
+            shutil.rmtree(agy_pdir)
+            print(f"\033[32m[OK]\033[0m [AGY PLUGIN] '{name}' dihapus dari \033[1mAntigravity CLI\033[0m ({agy_pdir})")
+            removed_any = True
+
     if not removed_any:
         print(f"\033[33m[WARN]\033[0m '{name}' tidak ditemukan di konfigurasi target '{target}'")
 
@@ -748,13 +756,17 @@ interactive_menu() {
         echo -e "  ${CYAN}9)${RESET}  🔔 Pasang OpenCode Plugin: Termux Notifier"
         echo -e "  ${CYAN}10)${RESET} ⚡ Pasang OpenCode Plugin: RTK (Token Savings & Rewriter)"
         echo ""
+        echo -e "  ${DIM}--- PASANG ANTIGRAVITY (AGY) PLUGINS ---${RESET}"
+        echo -e "  ${MAGENTA}14)${RESET} ⚡ Pasang AGY Plugin: agy-fast (Batch Search, Atomic Edits, Checks)"
+        echo -e "  ${MAGENTA}15)${RESET} 🧠 Pasang AGY Plugin: agy-global-brain (Project Memory & Code Intel)"
+        echo ""
         echo -e "  ${DIM}--- PENGUJIAN & PENGELOLAAN ---${RESET}"
         echo -e "  ${YELLOW}11)${RESET} 🧪 Uji Validitas Eksekusi MCP Server"
         echo -e "  ${RED}12)${RESET} 🗑️  Hapus MCP Server / Plugin (Pilih Target)"
         echo -e "  ${CYAN}13)${RESET} 🧠 Kelola AI Agent Skills (skill.sh / aiskill)"
         echo -e "  ${YELLOW}0)${RESET}  🚪 Kembali / Keluar"
         echo ""
-        read -r -p "Pilihan Anda [0-13]: " menu_opt
+        read -r -p "Pilihan Anda [0-15]: " menu_opt
 
         case "$menu_opt" in
             1)
@@ -859,6 +871,18 @@ interactive_menu() {
                     bash "$TOOLS_DIR/skill.sh"
                 fi
                 ;;
+            14)
+                echo ""
+                install_agy_plugin "agy-fast"
+                echo ""
+                read -r -p "Tekan ENTER untuk kembali..." _
+                ;;
+            15)
+                echo ""
+                install_agy_plugin "agy-global-brain"
+                echo ""
+                read -r -p "Tekan ENTER untuk kembali..." _
+                ;;
             0)
                 echo "Selesai."
                 break
@@ -869,6 +893,110 @@ interactive_menu() {
                 ;;
         esac
     done
+}
+
+# ------------------------------------------------------------------------------
+# Antigravity (AGY) Plugin Installer: agy-fast & agy-global-brain
+# ------------------------------------------------------------------------------
+install_agy_fast() {
+    local dst="$AGY_PLUGINS_DIR/agy-fast"
+    local repo_url="${AGY_FAST_REPO:-https://github.com/INK-Q/agy-fast.git}"
+
+    if ! command -v git >/dev/null 2>&1; then
+        log_err "Perintah 'git' diperlukan untuk memasang agy-fast."
+        return 1
+    fi
+
+    if [ -d "$dst/.git" ]; then
+        log_info "Memperbarui AGY Plugin 'agy-fast' dari upstream..."
+        if git -C "$dst" pull --ff-only >/dev/null 2>&1; then
+            log_ok "AGY Plugin 'agy-fast' berhasil diperbarui."
+        else
+            log_warn "Gagal pull update agy-fast (offline/konflik); mempertahankan versi terpasang."
+        fi
+    elif [ -f "$dst/plugin.json" ]; then
+        log_ok "AGY Plugin 'agy-fast' sudah terpasang di $dst."
+    else
+        log_info "Mengkloning AGY Plugin 'agy-fast' dari $repo_url..."
+        if ! git clone --depth 1 "$repo_url" "$dst"; then
+            log_err "Gagal mengkloning agy-fast dari $repo_url."
+            return 1
+        fi
+        log_ok "AGY Plugin 'agy-fast' berhasil dipasang ke $dst."
+    fi
+
+    # Pastikan Termux local override rule tersedia agar memakai run_checks & timeout aman
+    local local_rule="$dst/rules/AGENTS.local.md"
+    if [ ! -f "$local_rule" ]; then
+        mkdir -p "$dst/rules"
+        cat > "$local_rule" << 'RULE_EOF'
+---
+trigger: always_on
+---
+
+# agy-fast Local Termux Overrides
+
+1. **Prioritaskan `read_file` untuk rentang yang sudah diketahui**: Gunakan `read_file(StartLine, EndLine)` paralel untuk file/baris yang sudah diketahui. Gunakan `read_slices` hanya untuk pembacaan multi-range lintas banyak file kecil atau saat digabung dengan `outlines`.
+2. **Gunakan `run_checks` untuk eksekusi command di Termux**: Hindari built-in `run_command` di lingkungan ini karena kegagalan `fork/exec .../agy.real: invalid argument`.
+3. **Pencarian bertahap pada `batch_search`**: Mulai scan luas dengan `outputMode: "count"` atau `"files_with_matches"` sebelum `content` agar output tetap ringkas dan tidak memicu spill `>8.8 KB`.
+4. **Aturan Timeout Aman**: Batas `timeoutSec` aman untuk `run_checks` / `apply_edits(verify)`: `<=45s`.
+RULE_EOF
+        log_ok "Termux override rule dipasang di $local_rule."
+    fi
+}
+
+install_agy_global_brain() {
+    local src="$REPO_DIR/plugins/agy-global-brain"
+    local dst="$AGY_PLUGINS_DIR/agy-global-brain"
+
+    if [ ! -d "$src" ]; then
+        log_err "Bundle plugin 'agy-global-brain' tidak ditemukan di $src."
+        return 1
+    fi
+
+    log_info "Memasang AGY Plugin 'agy-global-brain' ke $dst..."
+    mkdir -p "$dst"
+    cp -r "$src/"* "$dst/"
+    find "$dst" -name "__pycache__" -type d -exec rm -rf {} + 2>/dev/null || true
+    chmod +x "$dst"/hooks/*.sh 2>/dev/null || true
+
+    local py_bin
+    py_bin="$(command -v python3 || echo "$PREFIX/bin/python3")"
+    python3 - "$dst/mcp_config.json" "$py_bin" "$dst/brain_core/mcp_server.py" << 'PY_MCP_EOF'
+import json, sys
+cfg_path, py_bin, srv_path = sys.argv[1], sys.argv[2], sys.argv[3]
+data = {
+    "mcpServers": {
+        "project-brain": {
+            "command": py_bin,
+            "args": [srv_path]
+        }
+    }
+}
+with open(cfg_path, "w") as f:
+    json.dump(data, f, indent=2)
+    f.write("\n")
+PY_MCP_EOF
+    log_ok "AGY Plugin 'agy-global-brain' berhasil dipasang ke $dst."
+}
+
+install_agy_plugin() {
+    case "$1" in
+        agy-fast)
+            install_agy_fast
+            ;;
+        agy-global-brain|project-brain)
+            install_agy_global_brain
+            ;;
+        agy-plugins|agy-defaults)
+            install_agy_fast
+            install_agy_global_brain
+            ;;
+        *)
+            log_err "AGY plugin tidak dikenal: $1"
+            return 1
+            ;;
+    esac
 }
 
 # ------------------------------------------------------------------------------
@@ -886,6 +1014,8 @@ case "$1" in
             run_python_manager "install-plugin" "$REPO_DIR" "termux-notifier"
         elif [ "$preset" = "rtk" ]; then
             run_python_manager "install-plugin" "$REPO_DIR" "rtk"
+        elif [ "$preset" = "agy-fast" ] || [ "$preset" = "agy-global-brain" ] || [ "$preset" = "project-brain" ] || [ "$preset" = "agy-plugins" ] || [ "$preset" = "agy-defaults" ]; then
+            install_agy_plugin "$preset"
         else
             if [ -z "$target" ]; then
                 if [ -t 0 ]; then
@@ -942,7 +1072,7 @@ case "$1" in
         echo -e "${BOLD}${CYAN}Termux AI Tools - Plugin & MCP Installer Usage:${RESET}"
         echo "  plugin.sh                          Buka menu interaktif TUI"
         echo "  plugin.sh status                   Tampilkan status terperinci MCP vs Plugins"
-        echo "  plugin.sh install <preset> [target]Pasang preset MCP (target: agy, opencode, all)"
+        echo "  plugin.sh install <preset> [target]Pasang preset MCP / plugin (agy-fast, agy-global-brain, agy-plugins)"
         echo "  plugin.sh add-custom <id> <target> <command> [args] [env]"
         echo "                                     Pasang custom MCP server ke target"
         echo "  plugin.sh remove <nama> [target]   Hapus MCP server atau plugin (target: agy, opencode, all)"

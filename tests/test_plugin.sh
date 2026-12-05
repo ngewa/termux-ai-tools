@@ -152,6 +152,31 @@ assert_output_contains "filesystem masih ada di OpenCode" "filesystem" grep "fil
 echo -e "\n${BOLD}6. Uji Perintah 'plugin.sh test':${RESET}"
 assert_output_contains "Uji biner command 'termux-device' berhasil" "[PASS]" "$PLUGIN_BIN" test termux-device
 
+# Test 7: AGY Plugin Bundles (agy-fast & agy-global-brain)
+echo -e "\n${BOLD}7. Uji Auto-Install & Remove AGY Plugins (agy-fast & agy-global-brain):${RESET}"
+AGY_MOCK_HOME=$(mktemp -d "${TMPDIR:-/data/data/com.termux/files/usr/tmp}/test_agy_plugins.XXXXXX")
+MOCK_FAST_SRC=$(mktemp -d "${TMPDIR:-/data/data/com.termux/files/usr/tmp}/mock_agy_fast.XXXXXX")
+git -C "$MOCK_FAST_SRC" init -q
+git -C "$MOCK_FAST_SRC" config user.email "test@example.com"
+git -C "$MOCK_FAST_SRC" config user.name "Test"
+echo '{"name":"agy-fast","version":"0.3.4"}' > "$MOCK_FAST_SRC/plugin.json"
+git -C "$MOCK_FAST_SRC" add plugin.json
+git -C "$MOCK_FAST_SRC" commit -q -m "init"
+
+assert_success "Install agy-fast ke AGY plugins dir" env HOME="$AGY_MOCK_HOME" AGY_FAST_REPO="$MOCK_FAST_SRC" bash "$PLUGIN_BIN" install agy-fast
+assert_success "File plugin.json agy-fast terpasang" test -f "$AGY_MOCK_HOME/.gemini/config/plugins/agy-fast/plugin.json"
+assert_success "Termux override AGENTS.local.md terpasang" test -f "$AGY_MOCK_HOME/.gemini/config/plugins/agy-fast/rules/AGENTS.local.md"
+
+assert_success "Install agy-global-brain ke AGY plugins dir" env HOME="$AGY_MOCK_HOME" bash "$PLUGIN_BIN" install agy-global-brain
+assert_success "File mcp_server.py agy-global-brain terpasang" test -f "$AGY_MOCK_HOME/.gemini/config/plugins/agy-global-brain/brain_core/mcp_server.py"
+assert_output_contains "mcp_config.json mengarah ke HOME mock" "$AGY_MOCK_HOME/.gemini/config/plugins/agy-global-brain/brain_core/mcp_server.py" cat "$AGY_MOCK_HOME/.gemini/config/plugins/agy-global-brain/mcp_config.json"
+
+assert_success "Remove agy-fast dari AGY" env HOME="$AGY_MOCK_HOME" bash "$PLUGIN_BIN" remove agy-fast agy
+assert_success "Direktori agy-fast terhapus" test ! -d "$AGY_MOCK_HOME/.gemini/config/plugins/agy-fast"
+assert_success "Remove agy-global-brain dari AGY" env HOME="$AGY_MOCK_HOME" bash "$PLUGIN_BIN" remove agy-global-brain agy
+assert_success "Direktori agy-global-brain terhapus" test ! -d "$AGY_MOCK_HOME/.gemini/config/plugins/agy-global-brain"
+rm -rf "$AGY_MOCK_HOME" "$MOCK_FAST_SRC"
+
 echo -e "\n${BOLD}Hasil Pengujian:${RESET} Total: $((PASSED + FAILED)) | ${GREEN}Passed: $PASSED${RESET} | ${RED}Failed: $FAILED${RESET}"
 
 if [ "$FAILED" -eq 0 ]; then
