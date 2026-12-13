@@ -48,7 +48,7 @@ chmod 700 "$MEMORY_DIR" 2>/dev/null || true
 # ------------------------------------------------------------------------------
 run_python_engine() {
     python3 /dev/fd/3 "$@" 3<< 'EOF'
-import sys, os, sqlite3, json, datetime, re, shutil, uuid, textwrap
+import sys, os, sqlite3, json, datetime, re, shutil, uuid, textwrap, subprocess
 
 HOME = os.path.expanduser("~")
 MEMORY_DIR = os.path.join(HOME, ".local/share/termux-ai")
@@ -1408,7 +1408,9 @@ def fmt_size(num_bytes):
         return f"{num_bytes} B"
     if num_bytes < 1024 * 1024:
         return f"{num_bytes / 1024:.1f} KB"
-    return f"{num_bytes / (1024 * 1024):.1f} MB"
+    if num_bytes < 1024 * 1024 * 1024:
+        return f"{num_bytes / (1024 * 1024):.1f} MB"
+    return f"{num_bytes / (1024 * 1024 * 1024):.2f} GB"
 
 def action_save_from_session(session_id=None):
     # If no session ID provided, display recent sessions
@@ -1450,20 +1452,39 @@ def action_save_from_session(session_id=None):
             try:
                 con = sqlite3.connect(AGY_DB)
                 cur = con.cursor()
-                for r in cur.execute("SELECT conversation_id, title FROM conversation_summaries ORDER BY last_modified_time DESC LIMIT 10"):
-                    cid = r[0]
-                    t_file = os.path.join(AGY_BRAIN_DIR, cid, ".system_generated", "logs", "transcript.jsonl")
-                    j_file = os.path.join(AGY_CONV_DIR, f"{cid}.json")
-                    d_file = os.path.join(AGY_CONV_DIR, f"{cid}.db")
-                    sz = 0
-                    if os.path.exists(t_file):
-                        sz = os.path.getsize(t_file)
-                    elif os.path.exists(j_file):
-                        sz = os.path.getsize(j_file)
-                    elif os.path.exists(d_file):
-                        sz = os.path.getsize(d_file)
-                    agy_sessions.append(("AGY", cid, r[1] or "(Tanpa Judul)", sz))
+                agy_rows = cur.execute("SELECT conversation_id, title FROM conversation_summaries ORDER BY last_modified_time DESC LIMIT 10").fetchall()
                 con.close()
+
+                # Batch-measure brain/<cid>/ + conversations/<cid>.db via du -sb
+                size_map = {}
+                target_paths = []
+                for cid, _ in agy_rows:
+                    b_dir = os.path.join(AGY_BRAIN_DIR, cid)
+                    d_file = os.path.join(AGY_CONV_DIR, f"{cid}.db")
+                    j_file = os.path.join(AGY_CONV_DIR, f"{cid}.json")
+                    if os.path.exists(b_dir):
+                        target_paths.append(b_dir)
+                    if os.path.exists(d_file):
+                        target_paths.append(d_file)
+                    elif os.path.exists(j_file):
+                        target_paths.append(j_file)
+
+                if target_paths:
+                    try:
+                        res = subprocess.run(["du", "-sb"] + target_paths, capture_output=True, text=True, timeout=30)
+                        for line in res.stdout.splitlines():
+                            parts = line.split("\t", 1)
+                            if len(parts) == 2 and parts[0].isdigit():
+                                size_map[parts[1]] = int(parts[0])
+                    except Exception:
+                        pass
+
+                for cid, title in agy_rows:
+                    b_dir = os.path.join(AGY_BRAIN_DIR, cid)
+                    d_file = os.path.join(AGY_CONV_DIR, f"{cid}.db")
+                    j_file = os.path.join(AGY_CONV_DIR, f"{cid}.json")
+                    sz = size_map.get(b_dir, 0) + size_map.get(d_file, size_map.get(j_file, 0))
+                    agy_sessions.append(("AGY", cid, title or "(Tanpa Judul)", sz))
             except Exception:
                 pass
 
