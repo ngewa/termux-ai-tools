@@ -47,7 +47,7 @@ chmod 700 "$MEMORY_DIR" 2>/dev/null || true
 # Embedded Python Knowledge Memory Engine
 # ------------------------------------------------------------------------------
 run_python_engine() {
-    python3 - "$@" << 'EOF'
+    python3 /dev/fd/3 "$@" 3<< 'EOF'
 import sys, os, sqlite3, json, datetime, re, shutil, uuid, textwrap
 
 HOME = os.path.expanduser("~")
@@ -56,8 +56,10 @@ MEMORY_DB = os.path.join(MEMORY_DIR, "memory.db")
 EXPORT_DIR = os.path.join(HOME, "memory-export")
 
 OPENCODE_DB = os.path.join(HOME, ".local/share/opencode/opencode.db")
-AGY_DB = os.path.join(HOME, ".gemini/antigravity-cli/conversation_summaries.db")
-AGY_CONV_DIR = os.path.join(HOME, ".gemini/antigravity-cli/conversations")
+AGY_DIR = os.path.join(HOME, ".gemini/antigravity-cli")
+AGY_DB = os.path.join(AGY_DIR, "conversation_summaries.db")
+AGY_CONV_DIR = os.path.join(AGY_DIR, "conversations")
+AGY_BRAIN_DIR = os.path.join(AGY_DIR, "brain")
 
 # Color constants
 C_RESET = "\033[0m"
@@ -230,6 +232,55 @@ def status_badge(status):
     else:
         return f"{C_YELLOW}[UNVERIFIED]{C_RESET}"
 
+def term_width():
+    return min(68, max(44, shutil.get_terminal_size((54, 24)).columns))
+
+def print_memory_cards(rows):
+    """Render memory rows as clean, mobile-friendly cards without wide-table wrapping."""
+    for idx, r in enumerate(rows, 1):
+        mid, title, cat, tags_str, st, up_at = r[0], r[1], r[2], r[3], r[4], r[5]
+        t_clean = (title or "").replace("\n", " ").strip()
+        if len(t_clean) > 64:
+            t_clean = t_clean[:61] + "..."
+        tags_clean = tags_str or "-"
+        if len(tags_clean) > 28:
+            tags_clean = tags_clean[:25] + "..."
+        date_short = (up_at or "")[:10]
+        print(f"  {C_CYAN}{idx:>2}){C_RESET} {C_BOLD}{mid}{C_RESET}  {status_badge(st)}")
+        print(f"      {C_BOLD}{t_clean}{C_RESET}")
+        print(f"      {C_DIM}{cat} • tag: {tags_clean} • {date_short}{C_RESET}")
+
+def pick_memory_id(prompt_label="Pilih nomor atau ketik ID"):
+    """Interactive picker showing recent memories so users don't have to memorize IDs."""
+    con = get_db()
+    try:
+        rows = con.execute(
+            "SELECT id, title, category, tags, status, updated_at FROM memories ORDER BY updated_at DESC LIMIT 10"
+        ).fetchall()
+    finally:
+        con.close()
+
+    if not rows:
+        print(f"{C_YELLOW}Belum ada catatan memori yang tersimpan.{C_RESET}")
+        return ""
+
+    w = term_width()
+    print(f"\n{C_BOLD}{C_CYAN}=== Pilih Catatan Memori ==={C_RESET}")
+    print("-" * w)
+    print_memory_cards(rows)
+    print("-" * w)
+    try:
+        ch = input(f"{prompt_label} [1-{len(rows)}] (kosong=batal): ").strip()
+    except (KeyboardInterrupt, EOFError):
+        print("\nDibatalkan.")
+        return ""
+
+    if not ch:
+        return ""
+    if ch.isdigit() and 1 <= int(ch) <= len(rows):
+        return rows[int(ch) - 1][0]
+    return ch
+
 # ------------------------------------------------------------------------------
 # Action: ADD MEMORY
 # ------------------------------------------------------------------------------
@@ -284,6 +335,8 @@ def action_add(args):
             bypass_redaction = True
         i += 1
 
+    if file_path:
+        file_path = os.path.expanduser(file_path)
     if file_path and os.path.exists(file_path):
         try:
             with open(file_path, "r", encoding="utf-8", errors="replace") as fp:
@@ -443,31 +496,17 @@ def action_list(args):
             print(json.dumps(result, indent=2))
             return
 
-        print(f"\n{C_BOLD}{C_CYAN}===================================================================================================={C_RESET}")
-        print(f"{C_BOLD}                           DAFTAR KNOWLEDGE MEMORY / AI BRAIN                                       {C_RESET}")
-        print(f"{C_BOLD}{C_CYAN}===================================================================================================={C_RESET}")
-        print(f"{'ID MEMORI':<19} {'STATUS':<14} {'KATEGORI':<16} {'TAGS':<18} {'JUDUL':<32}")
-        print("-" * 100)
+        w = term_width()
+        print(f"\n{C_BOLD}{C_CYAN}{'=' * w}{C_RESET}")
+        print(f"{C_BOLD}  📋 DAFTAR KNOWLEDGE MEMORY{C_RESET}")
+        print(f"{C_BOLD}{C_CYAN}{'=' * w}{C_RESET}")
 
         if not rows:
             print(f"  {C_DIM}Belum ada catatan memori yang tersimpan.{C_RESET}")
         else:
-            for r in rows:
-                mid, title, cat, tags_str, st, up_at, proj = r
-                t_clean = (title or "").replace("\n", " ").strip()
-                if len(t_clean) > 30:
-                    t_clean = t_clean[:27] + "..."
-                tags_clean = (tags_str or "-")
-                if len(tags_clean) > 16:
-                    tags_clean = tags_clean[:14] + ".."
-                cat_clean = cat[:14]
-                
-                # Raw status text length for table formatting
-                badge = status_badge(st)
-                badge_pad = " " * (14 - len(st) - 2) if len(st) <= 12 else ""
-                print(f"{C_BOLD}{mid:<19}{C_RESET} {badge}{badge_pad} {cat_clean:<16} {tags_clean:<18} {t_clean:<32}")
+            print_memory_cards(rows)
 
-        print("-" * 100)
+        print(f"{C_DIM}{'-' * w}{C_RESET}")
         total_count = cur.execute("SELECT count(*) FROM memories").fetchone()[0]
         print(f"Menampilkan {len(rows)} dari total {total_count} catatan.")
     finally:
@@ -477,6 +516,10 @@ def action_list(args):
 # Action: SHOW MEMORY
 # ------------------------------------------------------------------------------
 def action_show(mem_id):
+    if mem_id == "--pick":
+        mem_id = pick_memory_id("Lihat catatan")
+        if not mem_id:
+            return False
     if not mem_id:
         print(f"{C_RED}[ERROR] Harap tentukan ID memori yang ingin ditampilkan.{C_RESET}")
         return False
@@ -495,24 +538,25 @@ def action_show(mem_id):
             return False
 
         mid, title, content, cat, tags_str, proj, tool, cr_at, up_at, st, s_id, s_title, meta = r
+        w = term_width()
 
-        print(f"\n{C_BOLD}{C_CYAN}======================================================================{C_RESET}")
-        print(f"{C_BOLD} 🧠 DETAIL KNOWLEDGE MEMORY: {C_YELLOW}{title}{C_RESET}")
-        print(f"{C_BOLD}{C_CYAN}======================================================================{C_RESET}")
-        print(f"  {C_CYAN}ID Memori{C_RESET}       : {C_BOLD}{mid}{C_RESET}")
-        print(f"  {C_CYAN}Status Verifikasi{C_RESET}: {status_badge(st)}")
-        print(f"  {C_CYAN}Kategori{C_RESET}        : {C_BOLD}{cat}{C_RESET}")
-        print(f"  {C_CYAN}Tagar (Tags){C_RESET}    : {tags_str or '-'}")
-        print(f"  {C_CYAN}Proyek / Repo{C_RESET}   : {proj or '-'}")
-        print(f"  {C_CYAN}Tool / Agent{C_RESET}    : {tool or '-'}")
-        print(f"  {C_CYAN}Waktu Dibuat{C_RESET}    : {cr_at}")
-        print(f"  {C_CYAN}Waktu Diperbarui{C_RESET}: {up_at}")
+        print(f"\n{C_BOLD}{C_CYAN}{'=' * w}{C_RESET}")
+        print(f"{C_BOLD} 🧠 {C_YELLOW}{title}{C_RESET}")
+        print(f"{C_BOLD}{C_CYAN}{'=' * w}{C_RESET}")
+        print(f"  {C_CYAN}ID{C_RESET}       : {C_BOLD}{mid}{C_RESET}")
+        print(f"  {C_CYAN}Status{C_RESET}   : {status_badge(st)}")
+        print(f"  {C_CYAN}Kategori{C_RESET} : {C_BOLD}{cat}{C_RESET}")
+        print(f"  {C_CYAN}Tagar{C_RESET}    : {tags_str or '-'}")
+        print(f"  {C_CYAN}Proyek{C_RESET}   : {proj or '-'}")
+        print(f"  {C_CYAN}Tool{C_RESET}     : {tool or '-'}")
+        print(f"  {C_CYAN}Dibuat{C_RESET}   : {cr_at}")
+        print(f"  {C_CYAN}Diubah{C_RESET}   : {up_at}")
         if s_id:
-            print(f"  {C_CYAN}Referensi Sesi{C_RESET}  : {s_id} ({s_title or 'Tanpa Judul'})")
-        print("-" * 70)
-        print(f"{C_BOLD}📝 Konten & Solusi Teknis:{C_RESET}\n")
+            print(f"  {C_CYAN}Sesi Ref{C_RESET} : {s_id} ({s_title or 'Tanpa Judul'})")
+        print(f"{C_DIM}{'-' * w}{C_RESET}")
+        print(f"{C_BOLD}📝 Konten & Solusi:{C_RESET}\n")
         print(content)
-        print("-" * 70)
+        print(f"{C_DIM}{'-' * w}{C_RESET}")
         return True
     finally:
         con.close()
@@ -527,6 +571,7 @@ def action_search(query_str, args=[]):
 
     filter_cat = None
     filter_status = None
+    filter_tag = None
     limit = 20
     as_json = False
 
@@ -538,6 +583,9 @@ def action_search(query_str, args=[]):
             i += 1
         elif arg in ("--status", "-s") and i + 1 < len(args):
             filter_status = args[i + 1].lower()
+            i += 1
+        elif arg in ("--tag", "-g") and i + 1 < len(args):
+            filter_tag = args[i + 1].lower()
             i += 1
         elif arg in ("--limit", "-l") and i + 1 < len(args):
             try: limit = int(args[i + 1])
@@ -557,7 +605,7 @@ def action_search(query_str, args=[]):
         try:
             # Clean fts query string
             clean_q = re.sub(r'[^a-zA-Z0-9_\-\*\s]', ' ', query_str).strip()
-            terms = [f'"{t}"*' for t in clean_q.split() if t]
+            terms = [f'"{t.strip("*")}"*' for t in clean_q.split() if t.strip("*")]
             fts_query_str = " AND ".join(terms) if terms else query_str
 
             sql = """
@@ -573,6 +621,9 @@ def action_search(query_str, args=[]):
             if filter_status:
                 sql += " AND m.status = ?"
                 params.append(filter_status)
+            if filter_tag:
+                sql += " AND (m.tags = ? OR m.tags LIKE ? OR m.tags LIKE ? OR m.tags LIKE ?)"
+                params.extend([filter_tag, f"{filter_tag},%", f"%,{filter_tag}", f"%,{filter_tag},%"])
 
             sql += " ORDER BY rank LIMIT ?"
             params.append(limit)
@@ -585,7 +636,7 @@ def action_search(query_str, args=[]):
                 FROM memories
                 WHERE (title LIKE ? OR content LIKE ? OR tags LIKE ? OR project LIKE ?)
             """
-            like_term = f"%{query_str}%"
+            like_term = f"%{query_str.replace('*', '')}%"
             params = [like_term, like_term, like_term, like_term]
             if filter_cat:
                 sql += " AND category = ?"
@@ -593,6 +644,9 @@ def action_search(query_str, args=[]):
             if filter_status:
                 sql += " AND status = ?"
                 params.append(filter_status)
+            if filter_tag:
+                sql += " AND (tags = ? OR tags LIKE ? OR tags LIKE ? OR tags LIKE ?)"
+                params.extend([filter_tag, f"{filter_tag},%", f"%,{filter_tag}", f"%,{filter_tag},%"])
 
             sql += " ORDER BY updated_at DESC LIMIT ?"
             params.append(limit)
@@ -609,30 +663,18 @@ def action_search(query_str, args=[]):
             print(json.dumps(result, indent=2))
             return
 
-        print(f"\n{C_BOLD}{C_CYAN}===================================================================================================={C_RESET}")
-        print(f"{C_BOLD}   HASIL PENCARIAN KNOWLEDGE MEMORY ({used_engine}): '{C_YELLOW}{query_str}{C_RESET}{C_BOLD}'                      {C_RESET}")
-        print(f"{C_BOLD}{C_CYAN}===================================================================================================={C_RESET}")
-        print(f"{'ID MEMORI':<19} {'STATUS':<14} {'KATEGORI':<16} {'TAGS':<18} {'JUDUL':<32}")
-        print("-" * 100)
+        w = term_width()
+        print(f"\n{C_BOLD}{C_CYAN}{'=' * w}{C_RESET}")
+        print(f"{C_BOLD}  🔍 HASIL PENCARIAN ({used_engine}): '{C_YELLOW}{query_str}{C_RESET}{C_BOLD}'{C_RESET}")
+        print(f"{C_BOLD}{C_CYAN}{'=' * w}{C_RESET}")
 
         if not rows:
-            print(f"  {C_DIM}Tidak ditemukan catatan yang cocok dengan kata kunci '{query_str}'.{C_RESET}")
+            print(f"  {C_DIM}Tidak ditemukan catatan yang cocok dengan '{query_str}'.{C_RESET}")
         else:
-            for r in rows:
-                mid, title, content, cat, tags_str, st, up_at, proj = r
-                t_clean = (title or "").replace("\n", " ").strip()
-                if len(t_clean) > 30:
-                    t_clean = t_clean[:27] + "..."
-                tags_clean = (tags_str or "-")
-                if len(tags_clean) > 16:
-                    tags_clean = tags_clean[:14] + ".."
-                cat_clean = cat[:14]
+            card_rows = [(r[0], r[1], r[3], r[4], r[5], r[6]) for r in rows]
+            print_memory_cards(card_rows)
 
-                badge = status_badge(st)
-                badge_pad = " " * (14 - len(st) - 2) if len(st) <= 12 else ""
-                print(f"{C_BOLD}{mid:<19}{C_RESET} {badge}{badge_pad} {cat_clean:<16} {tags_clean:<18} {t_clean:<32}")
-
-        print("-" * 100)
+        print(f"{C_DIM}{'-' * w}{C_RESET}")
         print(f"Ditemukan {len(rows)} catatan relevan.")
     finally:
         con.close()
@@ -641,6 +683,10 @@ def action_search(query_str, args=[]):
 # Action: EDIT MEMORY
 # ------------------------------------------------------------------------------
 def action_edit(mem_id, args):
+    if mem_id == "--pick":
+        mem_id = pick_memory_id("Edit catatan")
+        if not mem_id:
+            return False
     if not mem_id:
         print(f"{C_RED}[ERROR] Tentukan ID memori yang ingin diubah!{C_RESET}")
         return False
@@ -703,6 +749,8 @@ def action_edit(mem_id, args):
                 i += 1
             i += 1
 
+        if file_path:
+            file_path = os.path.expanduser(file_path)
         if file_path and os.path.exists(file_path):
             with open(file_path, "r", encoding="utf-8", errors="replace") as fp:
                 new_content = fp.read()
@@ -712,19 +760,23 @@ def action_edit(mem_id, args):
 
         # If no flags provided, interactive prompt
         if not has_flags:
-            print(f"{C_BOLD}{C_CYAN}=== Edit Catatan Memori: {mem_id} ==={C_RESET}")
-            t_in = input(f"Judul [{cur_title}]: ").strip()
-            if t_in: new_title = t_in
-            c_in = input(f"Kategori [{cur_cat}]: ").strip()
-            if c_in: new_cat = c_in
-            g_in = input(f"Tagar [{cur_tags}]: ").strip()
-            if g_in: new_tags = g_in
-            s_in = input(f"Status (unverified/verified/deprecated) [{cur_status}]: ").strip()
-            if s_in: new_status = s_in
-            print(f"Tambahkan konten ke akhir? (Kosongkan jika tidak): ")
-            add_c = input().strip()
-            if add_c:
-                new_content = new_content.rstrip() + "\n\n" + add_c
+            try:
+                print(f"{C_BOLD}{C_CYAN}=== Edit Catatan Memori: {mem_id} ==={C_RESET}")
+                t_in = input(f"Judul [{cur_title}]: ").strip()
+                if t_in: new_title = t_in
+                c_in = input(f"Kategori [{cur_cat}]: ").strip()
+                if c_in: new_cat = c_in
+                g_in = input(f"Tagar [{cur_tags}]: ").strip()
+                if g_in: new_tags = g_in
+                s_in = input(f"Status (unverified/verified/deprecated) [{cur_status}]: ").strip()
+                if s_in: new_status = s_in
+                print(f"Tambahkan konten ke akhir? (Kosongkan jika tidak): ")
+                add_c = input().strip()
+                if add_c:
+                    new_content = new_content.rstrip() + "\n\n" + add_c
+            except (KeyboardInterrupt, EOFError):
+                print("\nDibatalkan.")
+                return False
 
         # Redact secrets on update
         new_content, red_cnt = redact_secrets(new_content)
@@ -754,6 +806,10 @@ def action_edit(mem_id, args):
 # Action: DELETE MEMORY
 # ------------------------------------------------------------------------------
 def action_delete(mem_id, force=False):
+    if mem_id == "--pick":
+        mem_id = pick_memory_id("Hapus catatan")
+        if not mem_id:
+            return False
     if not mem_id:
         print(f"{C_RED}[ERROR] Tentukan ID memori yang ingin dihapus!{C_RESET}")
         return False
@@ -791,6 +847,10 @@ def action_delete(mem_id, force=False):
 # Action: TAG MANAGEMENT (add / remove)
 # ------------------------------------------------------------------------------
 def action_tag(mem_id, op, tag_args):
+    if mem_id == "--pick":
+        mem_id = pick_memory_id("Pilih catatan untuk tag")
+        if not mem_id:
+            return False
     if not mem_id or not op or not tag_args:
         print(f"{C_RED}Gunakan: memory tag <id> [add|remove] <tag1,tag2...>{C_RESET}")
         return False
@@ -831,6 +891,10 @@ def action_tag(mem_id, op, tag_args):
 # Action: VERIFY / DEPRECATE QUICK TOGGLE
 # ------------------------------------------------------------------------------
 def action_set_status(mem_id, new_status):
+    if mem_id == "--pick":
+        mem_id = pick_memory_id("Pilih catatan untuk ubah status")
+        if not mem_id:
+            return False
     if not mem_id:
         print(f"{C_RED}[ERROR] Tentukan ID memori.{C_RESET}")
         return False
@@ -859,6 +923,12 @@ def action_set_status(mem_id, new_status):
 # Action: EXPORT TO MARKDOWN
 # ------------------------------------------------------------------------------
 def action_export(mem_id_or_all, out_target=None):
+    if mem_id_or_all == "--pick":
+        mem_id_or_all = pick_memory_id("Ekspor catatan")
+        if not mem_id_or_all:
+            return False
+    if out_target:
+        out_target = os.path.expanduser(out_target)
     os.makedirs(EXPORT_DIR, exist_ok=True)
     con = get_db()
     try:
@@ -1003,6 +1073,8 @@ def parse_markdown_memory(file_path):
     }
 
 def action_import(target_path, overwrite=False, skip_duplicates=True):
+    if target_path:
+        target_path = os.path.expanduser(target_path)
     if not target_path or not os.path.exists(target_path):
         print(f"{C_RED}[ERROR] File atau direktori target '{target_path}' tidak ditemukan.{C_RESET}")
         return False
@@ -1089,6 +1161,8 @@ def action_import(target_path, overwrite=False, skip_duplicates=True):
 # Action: AGENT CONTEXT EXPORTER
 # ------------------------------------------------------------------------------
 def action_context(query_str, limit=5, max_chars=4000, verified_only=False, out_file=None):
+    if out_file:
+        out_file = os.path.expanduser(out_file)
     con = get_db()
     try:
         cur = con.cursor()
@@ -1197,40 +1271,81 @@ def action_context(query_str, limit=5, max_chars=4000, verified_only=False, out_
 # Action: SAVE FROM SESSION WORKFLOW
 # ------------------------------------------------------------------------------
 def get_session_content(session_id):
-    """Retrieve session text and summary from OpenCode or AGY"""
+    """Retrieve session text and summary from OpenCode (v2/v1) or AGY"""
     # 1. Try OpenCode
     if os.path.exists(OPENCODE_DB):
         try:
             con = sqlite3.connect(OPENCODE_DB)
             cur = con.cursor()
-            s = cur.execute("SELECT id, title, directory FROM session WHERE id=?", (session_id,)).fetchone()
-            if s:
-                sid, title, directory = s
-                msgs = cur.execute("SELECT id, data FROM message WHERE session_id=? ORDER BY time_created ASC", (sid,)).fetchall()
-                turns = []
-                for m_id, m_data_raw in msgs:
-                    m_data = json.loads(m_data_raw) if m_data_raw else {}
-                    role = m_data.get("role", "unknown")
-                    parts = cur.execute("SELECT data FROM part WHERE message_id=? ORDER BY id ASC", (m_id,)).fetchall()
-                    p_texts = []
-                    for p in parts:
-                        if p[0]:
-                            try:
-                                pj = json.loads(p[0])
-                                if pj.get("type") == "text" and pj.get("text"):
-                                    p_texts.append(pj.get("text").strip())
-                            except Exception:
-                                pass
-                    if p_texts:
-                        turns.append(f"[{role.upper()}]:\n" + "\n".join(p_texts))
-                con.close()
-                return {
-                    "platform": "opencode",
-                    "id": sid,
-                    "title": title or "Sesi OpenCode",
-                    "project": directory or "",
-                    "content": "\n\n".join(turns)
-                }
+            tables = {r[0] for r in cur.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+
+            if "session_v2" in tables:
+                s = cur.execute("SELECT id, title, directory FROM session_v2 WHERE id=?", (session_id,)).fetchone()
+                if not s:
+                    s = cur.execute("SELECT id, title, directory FROM session_v2 WHERE id LIKE ? LIMIT 1", (f"{session_id}%",)).fetchone()
+                if s:
+                    sid, title, directory = s
+                    msgs = cur.execute("SELECT id, type, data FROM session_message WHERE session_id=? ORDER BY seq ASC", (sid,)).fetchall()
+                    turns = []
+                    for m_id, m_type, m_data_raw in msgs:
+                        m_data = json.loads(m_data_raw) if m_data_raw else {}
+                        role = m_type or m_data.get("role", "unknown")
+                        p_texts = []
+                        if isinstance(m_data.get("text"), str) and m_data["text"].strip():
+                            p_texts.append(m_data["text"].strip())
+                        elif isinstance(m_data.get("content"), str) and m_data["content"].strip():
+                            p_texts.append(m_data["content"].strip())
+                        if not p_texts and "session_part" in tables:
+                            parts = cur.execute("SELECT type, data FROM session_part WHERE message_id=? ORDER BY ordinal ASC", (m_id,)).fetchall()
+                            for p_type, p_data_raw in parts:
+                                if p_type == "text" and p_data_raw:
+                                    try:
+                                        pj = json.loads(p_data_raw)
+                                        if pj.get("text"):
+                                            p_texts.append(pj["text"].strip())
+                                    except Exception:
+                                        pass
+                        if p_texts:
+                            turns.append(f"[{role.upper()}]:\n" + "\n".join(p_texts))
+                    con.close()
+                    return {
+                        "platform": "opencode",
+                        "id": sid,
+                        "title": title or "Sesi OpenCode",
+                        "project": directory or "",
+                        "content": "\n\n".join(turns)
+                    }
+            elif "session" in tables:
+                s = cur.execute("SELECT id, title, directory FROM session WHERE id=?", (session_id,)).fetchone()
+                if not s:
+                    s = cur.execute("SELECT id, title, directory FROM session WHERE id LIKE ? LIMIT 1", (f"{session_id}%",)).fetchone()
+                if s:
+                    sid, title, directory = s
+                    msgs = cur.execute("SELECT id, data FROM message WHERE session_id=? ORDER BY time_created ASC", (sid,)).fetchall()
+                    turns = []
+                    for m_id, m_data_raw in msgs:
+                        m_data = json.loads(m_data_raw) if m_data_raw else {}
+                        role = m_data.get("role", "unknown")
+                        parts = cur.execute("SELECT data FROM part WHERE message_id=? ORDER BY id ASC", (m_id,)).fetchall()
+                        p_texts = []
+                        for p in parts:
+                            if p[0]:
+                                try:
+                                    pj = json.loads(p[0])
+                                    if pj.get("type") == "text" and pj.get("text"):
+                                        p_texts.append(pj.get("text").strip())
+                                except Exception:
+                                    pass
+                        if p_texts:
+                            turns.append(f"[{role.upper()}]:\n" + "\n".join(p_texts))
+                    con.close()
+                    return {
+                        "platform": "opencode",
+                        "id": sid,
+                        "title": title or "Sesi OpenCode",
+                        "project": directory or "",
+                        "content": "\n\n".join(turns)
+                    }
             con.close()
         except Exception:
             pass
@@ -1241,12 +1356,32 @@ def get_session_content(session_id):
             con = sqlite3.connect(AGY_DB)
             cur = con.cursor()
             r = cur.execute("SELECT conversation_id, title FROM conversation_summaries WHERE conversation_id=?", (session_id,)).fetchone()
+            if not r:
+                r = cur.execute("SELECT conversation_id, title FROM conversation_summaries WHERE conversation_id LIKE ? LIMIT 1", (f"{session_id}%",)).fetchone()
             con.close()
             if r:
                 cid, title = r
-                cfile = os.path.join(AGY_CONV_DIR, f"{cid}.json")
                 turns = []
-                if os.path.exists(cfile):
+                transcript_file = os.path.join(AGY_BRAIN_DIR, cid, ".system_generated", "logs", "transcript.jsonl")
+                cfile = os.path.join(AGY_CONV_DIR, f"{cid}.json")
+                if os.path.exists(transcript_file):
+                    with open(transcript_file, "r", encoding="utf-8", errors="replace") as fp:
+                        for line in fp:
+                            if not line.strip():
+                                continue
+                            try:
+                                step = json.loads(line)
+                            except Exception:
+                                continue
+                            stype = step.get("type", "")
+                            txt = step.get("content", "")
+                            if not isinstance(txt, str) or not txt.strip():
+                                continue
+                            if stype == "USER_INPUT":
+                                turns.append(f"[USER]:\n{txt.strip()}")
+                            elif stype == "PLANNER_RESPONSE":
+                                turns.append(f"[ASSISTANT]:\n{txt.strip()}")
+                elif os.path.exists(cfile):
                     with open(cfile, "r", encoding="utf-8", errors="replace") as fp:
                         data = json.load(fp)
                     for item in data:
@@ -1266,17 +1401,48 @@ def get_session_content(session_id):
 
     return None
 
+def fmt_size(num_bytes):
+    if not num_bytes or num_bytes <= 0:
+        return "0 B"
+    if num_bytes < 1024:
+        return f"{num_bytes} B"
+    if num_bytes < 1024 * 1024:
+        return f"{num_bytes / 1024:.1f} KB"
+    return f"{num_bytes / (1024 * 1024):.1f} MB"
+
 def action_save_from_session(session_id=None):
     # If no session ID provided, display recent sessions
     if not session_id:
-        print(f"\n{C_BOLD}{C_CYAN}=== Pilih Sesi Sumber untuk Disimpan ke Knowledge Memory ==={C_RESET}\n")
-        recent_sessions = []
+        w = term_width()
+        print(f"\n{C_BOLD}{C_CYAN}{'=' * w}{C_RESET}")
+        print(f"{C_BOLD}  💡 PILIH SESI SUMBER KNOWLEDGE MEMORY{C_RESET}")
+        print(f"{C_BOLD}{C_CYAN}{'=' * w}{C_RESET}")
+        oc_sessions = []
+        agy_sessions = []
         if os.path.exists(OPENCODE_DB):
             try:
                 con = sqlite3.connect(OPENCODE_DB)
                 cur = con.cursor()
-                for r in cur.execute("SELECT id, title, time_updated FROM session ORDER BY time_updated DESC LIMIT 10"):
-                    recent_sessions.append(("OpenCode", r[0], r[1] or "(Tanpa Judul)"))
+                tables = {r[0] for r in cur.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+                if "session_v2" in tables:
+                    q = """
+                        SELECT s.id, s.title,
+                               COALESCE((SELECT SUM(LENGTH(data)) FROM session_message WHERE session_id = s.id), 0) +
+                               COALESCE((SELECT SUM(LENGTH(data)) FROM session_part WHERE session_id = s.id AND type = 'text'), 0)
+                        FROM session_v2 s
+                        ORDER BY s.time_updated DESC LIMIT 10
+                    """
+                    for r in cur.execute(q):
+                        oc_sessions.append(("OpenCode", r[0], r[1] or "(Tanpa Judul)", r[2] or 0))
+                elif "session" in tables:
+                    q = """
+                        SELECT s.id, s.title,
+                               COALESCE((SELECT SUM(LENGTH(p.data)) FROM message m JOIN part p ON p.message_id = m.id WHERE m.session_id = s.id), 0)
+                        FROM session s
+                        ORDER BY s.time_updated DESC LIMIT 10
+                    """
+                    for r in cur.execute(q):
+                        oc_sessions.append(("OpenCode", r[0], r[1] or "(Tanpa Judul)", r[2] or 0))
                 con.close()
             except Exception:
                 pass
@@ -1285,18 +1451,42 @@ def action_save_from_session(session_id=None):
                 con = sqlite3.connect(AGY_DB)
                 cur = con.cursor()
                 for r in cur.execute("SELECT conversation_id, title FROM conversation_summaries ORDER BY last_modified_time DESC LIMIT 10"):
-                    recent_sessions.append(("AGY", r[0], r[1] or "(Tanpa Judul)"))
+                    cid = r[0]
+                    t_file = os.path.join(AGY_BRAIN_DIR, cid, ".system_generated", "logs", "transcript.jsonl")
+                    j_file = os.path.join(AGY_CONV_DIR, f"{cid}.json")
+                    d_file = os.path.join(AGY_CONV_DIR, f"{cid}.db")
+                    sz = 0
+                    if os.path.exists(t_file):
+                        sz = os.path.getsize(t_file)
+                    elif os.path.exists(j_file):
+                        sz = os.path.getsize(j_file)
+                    elif os.path.exists(d_file):
+                        sz = os.path.getsize(d_file)
+                    agy_sessions.append(("AGY", cid, r[1] or "(Tanpa Judul)", sz))
                 con.close()
             except Exception:
                 pass
 
+        recent_sessions = oc_sessions + agy_sessions
         if not recent_sessions:
             print(f"{C_YELLOW}Tidak ada sesi yang ditemukan.{C_RESET}")
             return False
 
-        for idx, (plat, sid, title) in enumerate(recent_sessions, 1):
-            t_clean = (title or "").replace("\n", " ").strip()[:40]
-            print(f"  {idx}) [{plat}] {sid[:18]}... : {t_clean}")
+        def print_session_group(label, color, items, start_idx):
+            print(f"\n{color}{C_BOLD}── {label} ({len(items)} sesi) {'─' * max(4, w - len(label) - 14)}{C_RESET}")
+            for offset, (plat, sid, title, sz) in enumerate(items):
+                idx = start_idx + offset
+                t_clean = (title or "").replace("\n", " ").strip()
+                if len(t_clean) > 44:
+                    t_clean = t_clean[:41] + "..."
+                print(f"  {C_GREEN}{idx:>2}){C_RESET} {C_BOLD}{t_clean}{C_RESET}")
+                print(f"      {C_DIM}ID: {sid} • {C_YELLOW}{fmt_size(sz)}{C_RESET}")
+
+        if oc_sessions:
+            print_session_group("📘 OpenCode", C_CYAN, oc_sessions, 1)
+        if agy_sessions:
+            print_session_group("🟣 Antigravity (AGY)", C_MAGENTA, agy_sessions, len(oc_sessions) + 1)
+        print(f"{C_DIM}{'-' * w}{C_RESET}")
 
         try:
             ch = input(f"\nPilih nomor sesi [1-{len(recent_sessions)}] atau ketik ID: ").strip()
@@ -1441,23 +1631,24 @@ def action_stats():
         except Exception:
             fts_status = "Nonaktif (Fallback ke LIKE)"
 
-        print(f"\n{C_BOLD}{C_CYAN}======================================================================{C_RESET}")
-        print(f"{C_BOLD}             STATISTIK KNOWLEDGE MEMORY / AI BRAIN                   {C_RESET}")
-        print(f"{C_BOLD}{C_CYAN}======================================================================{C_RESET}")
-        print(f"  {C_CYAN}Lokasi Database{C_RESET}   : {MEMORY_DB}")
-        print(f"  {C_CYAN}Ukuran Database{C_RESET}   : {db_size / 1024:.1f} KB (WAL: {wal_size / 1024:.1f} KB)")
-        print(f"  {C_CYAN}Mesin Pencari FTS{C_RESET} : {fts_status}")
-        print(f"  {C_CYAN}Total Catatan{C_RESET}     : {C_BOLD}{total}{C_RESET}")
-        print(f"  {C_GREEN}Terverifikasi{C_RESET}     : {verified}")
-        print(f"  {C_YELLOW}Belum Diverifikasi{C_RESET}: {unverified}")
-        print(f"  {C_RED}Deprecated{C_RESET}        : {deprecated}")
-        print("-" * 70)
+        w = term_width()
+        print(f"\n{C_BOLD}{C_CYAN}{'=' * w}{C_RESET}")
+        print(f"{C_BOLD}  📊 STATISTIK KNOWLEDGE MEMORY{C_RESET}")
+        print(f"{C_BOLD}{C_CYAN}{'=' * w}{C_RESET}")
+        print(f"  {C_CYAN}Database{C_RESET}     : {MEMORY_DB}")
+        print(f"  {C_CYAN}Ukuran{C_RESET}       : {db_size / 1024:.1f} KB (WAL: {wal_size / 1024:.1f} KB)")
+        print(f"  {C_CYAN}Mesin FTS5{C_RESET}   : {fts_status}")
+        print(f"  {C_CYAN}Total Catatan{C_RESET}: {C_BOLD}{total}{C_RESET}")
+        print(f"    {C_GREEN}• Verified{C_RESET}   : {verified}")
+        print(f"    {C_YELLOW}• Unverified{C_RESET} : {unverified}")
+        print(f"    {C_RED}• Deprecated{C_RESET} : {deprecated}")
+        print(f"{C_DIM}{'-' * w}{C_RESET}")
         print(f"{C_BOLD}Distribusi Kategori:{C_RESET}")
         for c, cnt in cat_counts:
             pct = (cnt / total * 100) if total > 0 else 0
             bar = "█" * int(pct // 5)
-            print(f"  {c:<16}: {cnt:<4} ({pct:>5.1f}%) {C_CYAN}{bar}{C_RESET}")
-        print("=" * 70)
+            print(f"  {c:<15}: {cnt:<3} ({pct:>5.1f}%) {C_CYAN}{bar}{C_RESET}")
+        print(f"{C_BOLD}{C_CYAN}{'=' * w}{C_RESET}")
     finally:
         con.close()
 
@@ -1465,6 +1656,8 @@ def action_stats():
 # Action: EXPORT TO MCP KNOWLEDGE GRAPH FORMAT
 # ------------------------------------------------------------------------------
 def action_mcp_export(out_file=None):
+    if out_file:
+        out_file = os.path.expanduser(out_file)
     con = get_db()
     try:
         cur = con.cursor()
@@ -1526,7 +1719,7 @@ def main():
         res = action_edit(sub_args[0] if sub_args else "", sub_args[1:])
     elif cmd in ("delete", "rm"):
         force = "-y" in sub_args or "--yes" in sub_args
-        target_id = [a for a in sub_args if not a.startswith("-")]
+        target_id = [a for a in sub_args if a == "--pick" or not a.startswith("-")]
         res = action_delete(target_id[0] if target_id else "", force=force)
     elif cmd == "tag":
         if len(sub_args) >= 3:
@@ -1588,25 +1781,32 @@ EOF
 interactive_menu() {
     while true; do
         clear 2>/dev/null || true
-        echo -e "${BOLD}${CYAN}=================================================="
-        echo "        🧠 Knowledge Memory & AI Brain           "
-        echo "   Persistent Technical Knowledge for Termux AI  "
-        echo -e "==================================================${RESET}"
-        echo -e "  ${GREEN}1)${RESET} 📋 Daftar Catatan Pengetahuan (List Memories)"
-        echo -e "  ${GREEN}2)${RESET} 🔍 Cari Pengetahuan (Full-Text Search FTS5)"
-        echo -e "  ${GREEN}3)${RESET} 📖 Lihat Detail Catatan (Show Memory)"
-        echo -e "  ${CYAN}4)${RESET} ➕ Buat Catatan Pengetahuan Baru (Add Memory)"
-        echo -e "  ${CYAN}5)${RESET} 💡 Simpan Pengetahuan dari Sesi AI (Save from Session)"
-        echo -e "  ${CYAN}6)${RESET} 🤖 Ekspor Konteks untuk Agent AI (Agent Context Export)"
-        echo -e "  ${YELLOW}7)${RESET} 🏷️  Kelola Tagar & Status Verifikasi"
-        echo -e "  ${YELLOW}8)${RESET} ✏️  Edit Catatan Pengetahuan"
-        echo -e "  ${RED}9)${RESET} 🗑️  Hapus Catatan Pengetahuan"
-        echo -e "  ${CYAN}10)${RESET} 📤 Ekspor Catatan ke Markdown (.md)"
-        echo -e "  ${CYAN}11)${RESET} 📥 Impor Catatan dari Markdown (.md)"
-        echo -e "  ${CYAN}12)${RESET} 📊 Statistik & Status Memory DB"
-        echo -e "  ${YELLOW}0)${RESET} Keluar"
+        echo -e "${BOLD}${CYAN}==============================================${RESET}"
+        echo -e "  ${BOLD}🧠 Knowledge Memory & AI Brain${RESET}"
+        echo -e "  ${DIM}Persistent Technical Knowledge (Termux AI)${RESET}"
+        echo -e "${BOLD}${CYAN}==============================================${RESET}"
+        echo -e " ${BOLD}📚 Jelajah & Cari${RESET}"
+        echo -e "   ${GREEN}1)${RESET} 📋 Daftar Catatan"
+        echo -e "   ${GREEN}2)${RESET} 🔍 Cari Pengetahuan (FTS5)"
+        echo -e "   ${GREEN}3)${RESET} 📖 Lihat Detail Catatan"
         echo ""
-        read -r -p "Pilihan Anda [0-12]: " opt
+        echo -e " ${BOLD}✍️  Buat & Simpan${RESET}"
+        echo -e "   ${CYAN}4)${RESET} ➕ Buat Catatan Baru"
+        echo -e "   ${CYAN}5)${RESET} 💡 Simpan dari Sesi AI"
+        echo -e "   ${CYAN}6)${RESET} 🤖 Ekspor Konteks Agent AI"
+        echo ""
+        echo -e " ${BOLD}🛠️  Kelola Catatan${RESET}"
+        echo -e "   ${YELLOW}7)${RESET} 🏷️  Tag & Status Verifikasi"
+        echo -e "   ${YELLOW}8)${RESET} ✏️  Edit Catatan"
+        echo -e "   ${RED}9)${RESET} 🗑️  Hapus Catatan"
+        echo ""
+        echo -e " ${BOLD}📦 Portabilitas & Sistem${RESET}"
+        echo -e "  ${CYAN}10)${RESET} 📤 Ekspor ke Markdown (.md)"
+        echo -e "  ${CYAN}11)${RESET} 📥 Impor dari Markdown (.md)"
+        echo -e "  ${CYAN}12)${RESET} 📊 Statistik & Status DB"
+        echo -e "   ${YELLOW}0)${RESET} Keluar"
+        echo -e "${DIM}----------------------------------------------${RESET}"
+        read -r -p "Pilihan [0-12]: " opt
         case "$opt" in
             1)
                 run_python_engine "list"
@@ -1614,7 +1814,7 @@ interactive_menu() {
                 read -r -p "Tekan ENTER untuk kembali..." _
                 ;;
             2)
-                read -r -p "Masukkan kata kunci pencarian: " kw
+                read -r -p "Kata kunci pencarian: " kw
                 if [ -n "$kw" ]; then
                     run_python_engine "search" "$kw"
                 fi
@@ -1622,10 +1822,7 @@ interactive_menu() {
                 read -r -p "Tekan ENTER untuk kembali..." _
                 ;;
             3)
-                read -r -p "Masukkan ID Catatan (contoh: mem_20261028_...): " mid
-                if [ -n "$mid" ]; then
-                    run_python_engine "show" "$mid"
-                fi
+                run_python_engine "show" "--pick"
                 echo ""
                 read -r -p "Tekan ENTER untuk kembali..." _
                 ;;
@@ -1640,7 +1837,7 @@ interactive_menu() {
                 read -r -p "Tekan ENTER untuk kembali..." _
                 ;;
             6)
-                read -r -p "Masukkan topik/query konteks agent: " ctx_q
+                read -r -p "Topik/query konteks agent: " ctx_q
                 if [ -n "$ctx_q" ]; then
                     echo ""
                     run_python_engine "context" "$ctx_q"
@@ -1649,52 +1846,46 @@ interactive_menu() {
                 read -r -p "Tekan ENTER untuk kembali..." _
                 ;;
             7)
-                echo "1) Tandai Terverifikasi (Verify)"
-                echo "2) Tandai Deprecated"
-                echo "3) Tambah Tag"
-                echo "4) Hapus Tag"
+                echo ""
+                echo -e "  ${GREEN}1)${RESET} Tandai Terverifikasi (Verified)"
+                echo -e "  ${RED}2)${RESET} Tandai Deprecated"
+                echo -e "  ${CYAN}3)${RESET} Tambah Tag"
+                echo -e "  ${YELLOW}4)${RESET} Hapus Tag"
                 read -r -p "Pilihan [1-4]: " sub_opt
-                read -r -p "ID Catatan: " mid
                 case "$sub_opt" in
-                    1) [ -n "$mid" ] && run_python_engine "verify" "$mid" ;;
-                    2) [ -n "$mid" ] && run_python_engine "deprecate" "$mid" ;;
+                    1) run_python_engine "verify" "--pick" ;;
+                    2) run_python_engine "deprecate" "--pick" ;;
                     3)
-                        read -r -p "Tag yang ingin ditambah (pisahkan koma): " t_add
-                        [ -n "$mid" ] && [ -n "$t_add" ] && run_python_engine "tag" "$mid" "add" "$t_add"
+                        read -r -p "Tag yang ditambah (pisahkan koma): " t_add
+                        [ -n "$t_add" ] && run_python_engine "tag" "--pick" "add" "$t_add"
                         ;;
                     4)
-                        read -r -p "Tag yang ingin dihapus (pisahkan koma): " t_rm
-                        [ -n "$mid" ] && [ -n "$t_rm" ] && run_python_engine "tag" "$mid" "remove" "$t_rm"
+                        read -r -p "Tag yang dihapus (pisahkan koma): " t_rm
+                        [ -n "$t_rm" ] && run_python_engine "tag" "--pick" "remove" "$t_rm"
                         ;;
                 esac
                 echo ""
                 read -r -p "Tekan ENTER untuk kembali..." _
                 ;;
             8)
-                read -r -p "ID Catatan yang ingin diedit: " mid
-                if [ -n "$mid" ]; then
-                    run_python_engine "edit" "$mid"
-                fi
+                run_python_engine "edit" "--pick"
                 echo ""
                 read -r -p "Tekan ENTER untuk kembali..." _
                 ;;
             9)
-                read -r -p "ID Catatan yang ingin dihapus: " mid
-                if [ -n "$mid" ]; then
-                    run_python_engine "delete" "$mid"
-                fi
+                run_python_engine "delete" "--pick"
                 echo ""
                 read -r -p "Tekan ENTER untuk kembali..." _
                 ;;
             10)
-                echo "1) Ekspor SEMUA catatan ke direktori ~/memory-export"
-                echo "2) Ekspor satu catatan spesifik"
+                echo ""
+                echo -e "  ${CYAN}1)${RESET} Ekspor SEMUA catatan ke ~/memory-export"
+                echo -e "  ${CYAN}2)${RESET} Pilih satu catatan untuk diekspor"
                 read -r -p "Pilihan [1-2]: " exp_opt
                 if [ "$exp_opt" = "1" ]; then
                     run_python_engine "export" "--all"
                 elif [ "$exp_opt" = "2" ]; then
-                    read -r -p "ID Catatan: " mid
-                    [ -n "$mid" ] && run_python_engine "export" "$mid"
+                    run_python_engine "export" "--pick"
                 fi
                 echo ""
                 read -r -p "Tekan ENTER untuk kembali..." _
