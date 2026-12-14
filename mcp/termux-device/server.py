@@ -130,7 +130,8 @@ TOOLS = [
             "properties": {
                 "title": {"type": "string", "description": "Judul notifikasi"},
                 "content": {"type": "string", "description": "Isi pesan notifikasi"},
-                "sound": {"type": "boolean", "description": "Putar suara notifikasi sistem Android (default: true)"}
+                "sound": {"type": "boolean", "description": "Putar suara notifikasi sistem Android (default: true)"},
+                "id": {"type": "integer", "description": "ID notifikasi opsional. Jika dikosongkan, ID unik dibuat otomatis agar notifikasi menumpuk tanpa menimpa yang lama."}
             },
             "required": ["title", "content"]
         }
@@ -362,7 +363,31 @@ def _collect_task_metrics():
     }
 
 
-def handle_notify(title, content, sound=True):
+_LAST_NOTIFY_ID = 0
+
+
+def _next_notify_id():
+    global _LAST_NOTIFY_ID
+    candidate = 1_000_000_000 + (int(time.time() * 1000) % 1_000_000_000)
+    if candidate <= _LAST_NOTIFY_ID and (_LAST_NOTIFY_ID - candidate) < 500_000_000:
+        candidate = _LAST_NOTIFY_ID + 1
+    if candidate > 2_147_483_647:
+        candidate = 1_000_000_000
+    _LAST_NOTIFY_ID = candidate
+    return candidate
+
+
+def _resolve_notify_id(notify_id):
+    if notify_id is not None:
+        try:
+            return int(notify_id)
+        except (TypeError, ValueError):
+            pass
+    return _next_notify_id()
+
+
+def handle_notify(title, content, sound=True, notify_id=None):
+    resolved_id = _resolve_notify_id(notify_id)
     metrics = _collect_task_metrics()
     full_content = content
     subtext = ""
@@ -385,7 +410,7 @@ def handle_notify(title, content, sound=True):
 
     if has_termux_api_app() and shutil.which("termux-notification"):
         try:
-            cmd = ["termux-notification", "--title", title, "--content", full_content]
+            cmd = ["termux-notification", "--id", str(resolved_id), "--title", title, "--content", full_content]
             if sound:
                 cmd.append("--sound")
             rc, _, _ = run_cmd_safe(cmd, timeout=4.0)
@@ -400,7 +425,7 @@ def handle_notify(title, content, sound=True):
             title,
             full_content,
             "true" if sound else "false",
-            "13370",
+            str(resolved_id),
             subtext,
             short_text,
             timeout=8.0,
@@ -507,6 +532,7 @@ def process_message(msg):
                 args.get("title", "AI Notifikasi"),
                 args.get("content", ""),
                 args.get("sound", True),
+                args.get("id"),
             )
         elif tool_name == "termux_toast":
             result_text = handle_toast(args.get("message", ""))
