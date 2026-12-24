@@ -177,6 +177,25 @@ assert_success "Remove agy-global-brain dari AGY" env HOME="$AGY_MOCK_HOME" bash
 assert_success "Direktori agy-global-brain terhapus" test ! -d "$AGY_MOCK_HOME/.gemini/config/plugins/agy-global-brain"
 rm -rf "$AGY_MOCK_HOME" "$MOCK_FAST_SRC"
 
+# Test 8: context-mode Plugin (AGY & OpenCode)
+echo -e "\n${BOLD}8. Uji Install, Status & Remove Plugin context-mode:${RESET}"
+CTX_MOCK_HOME=$(mktemp -d "${TMPDIR:-/data/data/com.termux/files/usr/tmp}/test_ctx_mode.XXXXXX")
+MOCK_CTX_PKG=$(mktemp -d "${TMPDIR:-/data/data/com.termux/files/usr/tmp}/mock_ctx_pkg.XXXXXX")
+echo '{"name":"context-mode","version":"2.2.24"}' > "$MOCK_CTX_PKG/package.json"
+echo 'console.log("server");' > "$MOCK_CTX_PKG/server.mjs"
+echo 'console.log("hook");' > "$MOCK_CTX_PKG/hook.mjs"
+echo '#!/usr/bin/env node' > "$MOCK_CTX_PKG/cli.mjs"
+
+assert_success "Install context-mode ke AGY & OpenCode" env HOME="$CTX_MOCK_HOME" CONTEXT_MODE_PKG_DIR="$MOCK_CTX_PKG" bash "$PLUGIN_BIN" install context-mode all
+assert_success "File hooks.json context-mode AGY terpasang" test -f "$CTX_MOCK_HOME/.gemini/config/plugins/context-mode/hooks.json"
+assert_success "File mcp_config.json context-mode AGY terpasang" test -f "$CTX_MOCK_HOME/.gemini/config/plugins/context-mode/mcp_config.json"
+assert_output_contains "OpenCode opencode.jsonc memuat context-mode" "context-mode" cat "$CTX_MOCK_HOME/.config/opencode/opencode.jsonc"
+assert_output_contains "Status menampilkan context-mode [AKTIF]" "context-mode" env HOME="$CTX_MOCK_HOME" bash "$PLUGIN_BIN" status
+
+assert_success "Remove context-mode dari AGY & OpenCode" env HOME="$CTX_MOCK_HOME" bash "$PLUGIN_BIN" remove context-mode all
+assert_success "Direktori context-mode AGY terhapus" test ! -d "$CTX_MOCK_HOME/.gemini/config/plugins/context-mode"
+rm -rf "$CTX_MOCK_HOME" "$MOCK_CTX_PKG"
+
 echo -e "\n${BOLD}Hasil Pengujian:${RESET} Total: $((PASSED + FAILED)) | ${GREEN}Passed: $PASSED${RESET} | ${RED}Failed: $FAILED${RESET}"
 
 if [ "$FAILED" -eq 0 ]; then

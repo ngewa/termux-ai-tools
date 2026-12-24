@@ -928,6 +928,7 @@ aiplug
 - 🔔 **`termux-notifier.ts`**: Notifikasi otomatis ke status bar Android saat sesi OpenCode selesai memproses instruksi panjang.
 - ⚡ **`rtk.ts`**: Plugin penghemat token dan kompilasi cerdas menggunakan Rust Toolkit (`rtk`).
 - 🛡️ **`crg-plugin.ts`**: Auto-update knowledge graph code review.
+- 🧩 **`context-mode`**: Context window saver (`mksglu/context-mode`) untuk AGY & OpenCode (sandboxed execution, FTS5 search, session continuity).
 
 ### Kemampuan & Perintah CLI Cepat:
 
@@ -938,6 +939,7 @@ aiplug
 | `plugin.sh add-custom <id> <target> <cmd> [args] [env]` | Memasang custom MCP server dari npm, python, atau biner lokal ke platform pilihan |
 | `plugin.sh install notifier` | Memasang plugin notifikasi Android ke OpenCode |
 | `plugin.sh install rtk` | Memasang plugin penghemat token & command rewriter ke OpenCode |
+| `plugin.sh install context-mode [target]` | Memasang plugin `context-mode` ke Antigravity (`agy`), `opencode`, atau `all` |
 | `plugin.sh test <nama>` | Menguji ketersediaan biner/command MCP server di sistem Termux |
 | `plugin.sh remove <nama> [target]` | Menghapus integrasi MCP server atau plugin dari target tertentu (`agy`, `opencode`, `all`) |
 

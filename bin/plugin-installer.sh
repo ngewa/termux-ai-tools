@@ -142,7 +142,8 @@ KNOWN_PLUGIN_DESCS = {
     "crg-plugin.ts": "Code Review Graph Hook & Auto Graph Updater",
     "crg-plugin": "Code Review Graph Hook & Auto Graph Updater",
     "i-have-adhd.mjs": "Subagent Attention & Context Stream Filter",
-    "antislop": "Anti-slop coding guidelines & prompt defense bundle"
+    "antislop": "Anti-slop coding guidelines & prompt defense bundle",
+    "context-mode": "Context window saver (sandboxed execution, FTS5 search, session continuity)"
 }
 
 def normalize_target(t):
@@ -293,8 +294,12 @@ def action_list():
     agy_only_mcps = [k for k in all_mcp_names if k in agy_mcp and k not in oc_mcp]
     oc_only_mcps = [k for k in all_mcp_names if k in oc_mcp and k not in agy_mcp]
 
-    # Plugins OpenCode
-    plugins_array = opencode_data.get("plugin", [])
+    # Plugins OpenCode (support OpenCode v1 "plugin" and v2 "plugins")
+    plugins_array = []
+    for key in ("plugin", "plugins"):
+        val = opencode_data.get(key, [])
+        if isinstance(val, list):
+            plugins_array.extend(val)
     files_in_plugins_dir = os.listdir(OPENCODE_PLUGINS_DIR) if os.path.exists(OPENCODE_PLUGINS_DIR) else []
     all_oc_plugins = set(files_in_plugins_dir)
     for p in plugins_array:
@@ -576,16 +581,20 @@ def action_remove(name, target="all"):
                 print(f"\033[32m[OK]\033[0m [MCP SERVER] '{name}' dihapus dari \033[1mOpenCode\033[0m")
                 removed_any = True
 
-    # Check if removing OpenCode Plugin
+    # Check if removing OpenCode Plugin (support both "plugin" and "plugins")
     if target in ("all", "opencode"):
         oc_data = load_json(OPENCODE_CONFIG)
-        if "plugin" in oc_data and isinstance(oc_data["plugin"], list):
-            orig_len = len(oc_data["plugin"])
-            oc_data["plugin"] = [p for p in oc_data["plugin"] if name not in str(p)]
-            if len(oc_data["plugin"]) != orig_len:
-                save_json(OPENCODE_CONFIG, oc_data)
-                print(f"\033[32m[OK]\033[0m [PLUGIN] '{name}' dinonaktifkan dari \033[1mOpenCode\033[0m (opencode.jsonc)")
-                removed_any = True
+        oc_changed = False
+        for key in ("plugin", "plugins"):
+            if key in oc_data and isinstance(oc_data[key], list):
+                orig_len = len(oc_data[key])
+                oc_data[key] = [p for p in oc_data[key] if name not in str(p)]
+                if len(oc_data[key]) != orig_len:
+                    oc_changed = True
+        if oc_changed:
+            save_json(OPENCODE_CONFIG, oc_data)
+            print(f"\033[32m[OK]\033[0m [PLUGIN] '{name}' dinonaktifkan dari \033[1mOpenCode\033[0m (opencode.jsonc)")
+            removed_any = True
 
     # Check if removing AGY Plugin bundle
     if target in ("all", "agy"):
@@ -759,6 +768,7 @@ interactive_menu() {
         echo -e "  ${DIM}--- PASANG ANTIGRAVITY (AGY) PLUGINS ---${RESET}"
         echo -e "  ${MAGENTA}14)${RESET} ⚡ Pasang AGY Plugin: agy-fast (Batch Search, Atomic Edits, Checks)"
         echo -e "  ${MAGENTA}15)${RESET} 🧠 Pasang AGY Plugin: agy-global-brain (Project Memory & Code Intel)"
+        echo -e "  ${MAGENTA}16)${RESET} 🧩 Pasang Plugin: context-mode (Context Saver untuk AGY & OpenCode)"
         echo ""
         echo -e "  ${DIM}--- PENGUJIAN & PENGELOLAAN ---${RESET}"
         echo -e "  ${YELLOW}11)${RESET} 🧪 Uji Validitas Eksekusi MCP Server"
@@ -766,7 +776,7 @@ interactive_menu() {
         echo -e "  ${CYAN}13)${RESET} 🧠 Kelola AI Agent Skills (skill.sh / aiskill)"
         echo -e "  ${YELLOW}0)${RESET}  🚪 Kembali / Keluar"
         echo ""
-        read -r -p "Pilihan Anda [0-15]: " menu_opt
+        read -r -p "Pilihan Anda [0-16]: " menu_opt
 
         case "$menu_opt" in
             1)
@@ -883,6 +893,13 @@ interactive_menu() {
                 echo ""
                 read -r -p "Tekan ENTER untuk kembali..." _
                 ;;
+            16)
+                t="$(prompt_target "context-mode")"
+                log_info "Memasang context-mode ke target '$t'..."
+                install_context_mode "$t"
+                echo ""
+                read -r -p "Tekan ENTER untuk kembali..." _
+                ;;
             0)
                 echo "Selesai."
                 break
@@ -992,11 +1009,162 @@ install_agy_plugin() {
             install_agy_fast
             install_agy_global_brain
             ;;
+        context-mode)
+            install_context_mode "${2:-all}"
+            ;;
         *)
             log_err "AGY plugin tidak dikenal: $1"
             return 1
             ;;
     esac
+}
+
+install_context_mode() {
+    local target="${1:-all}"
+    local pkg_dir="${CONTEXT_MODE_PKG_DIR:-}"
+
+    if ! command -v node >/dev/null 2>&1; then
+        log_err "Node.js (>=24.15.0) diperlukan untuk memasang context-mode."
+        return 1
+    fi
+
+    if [ -z "$pkg_dir" ]; then
+        if ! command -v npm >/dev/null 2>&1; then
+            log_err "npm diperlukan untuk memasang context-mode."
+            return 1
+        fi
+        local npm_root
+        npm_root="$(npm root -g 2>/dev/null || true)"
+        if [ -n "$npm_root" ] && [ -d "$npm_root/context-mode" ]; then
+            pkg_dir="$npm_root/context-mode"
+        else
+            log_info "Menginstal paket npm global 'context-mode'..."
+            if ! npm install -g context-mode; then
+                log_err "Gagal menginstal context-mode via npm."
+                return 1
+            fi
+            pkg_dir="$(npm root -g)/context-mode"
+        fi
+    fi
+
+    if [ -f "$pkg_dir/cli.mjs" ] && command -v termux-fix-shebang >/dev/null 2>&1; then
+        termux-fix-shebang "$pkg_dir/cli.mjs" >/dev/null 2>&1 || true
+    fi
+
+    # 1. Pasang ke Antigravity CLI (agy)
+    if [ "$target" = "all" ] || [ "$target" = "agy" ]; then
+        local dst="$AGY_PLUGINS_DIR/context-mode"
+        if command -v agy >/dev/null 2>&1 && [ -z "${CONTEXT_MODE_PKG_DIR:-}" ]; then
+            log_info "Memasang plugin 'context-mode' ke Antigravity CLI..."
+            agy plugin install "$pkg_dir" || {
+                log_warn "agy plugin install gagal; menyalin bundle secara manual ke $dst..."
+                mkdir -p "$dst"
+                cp -r "$pkg_dir/"* "$dst/"
+            }
+        else
+            mkdir -p "$dst"
+            cp -r "$pkg_dir/"* "$dst/"
+        fi
+
+        # Pastikan plugin.json, mcp_config.json, dan hooks.json valid untuk AGY
+        local node_bin
+        node_bin="$(command -v node || echo "node")"
+        python3 - "$dst" "$node_bin" "$pkg_dir" << 'PY_CTX_AGY'
+import json, os, sys
+dst, node_bin, pkg_dir = sys.argv[1], sys.argv[2], sys.argv[3]
+
+p_path = os.path.join(dst, "plugin.json")
+if not os.path.exists(p_path):
+    ver = "2.2.24"
+    pkg_json = os.path.join(pkg_dir, "package.json")
+    if os.path.exists(pkg_json):
+        try:
+            with open(pkg_json) as f:
+                ver = json.load(f).get("version", ver)
+        except Exception:
+            pass
+    with open(p_path, "w") as f:
+        json.dump({
+            "name": "context-mode",
+            "version": ver,
+            "description": "Context window saver: sandboxed code execution, FTS5 search, session continuity."
+        }, f, indent=2)
+        f.write("\n")
+
+m_path = os.path.join(dst, "mcp_config.json")
+with open(m_path, "w") as f:
+    json.dump({
+        "mcpServers": {
+            "context-mode": {
+                "command": node_bin,
+                "args": [os.path.join(dst, "server.mjs"), "--agent", "gemini"]
+            }
+        }
+    }, f, indent=2)
+    f.write("\n")
+
+hook_cmd = f'{node_bin} "{os.path.join(dst, "hook.mjs")}" --agent claude-code'
+h_path = os.path.join(dst, "hooks.json")
+with open(h_path, "w") as f:
+    json.dump({
+        "context-mode": {
+            "SessionStart": [
+                {"type": "command", "command": hook_cmd, "timeout": 5}
+            ],
+            "PreToolUse": [
+                {
+                    "matcher": "^(run_command|read_file|grep_search|read_url_content|write_file|edit_file|notebook_edit|mcp__.*ctx_.*)$",
+                    "hooks": [{"type": "command", "command": hook_cmd, "timeout": 5}]
+                }
+            ],
+            "PostToolUse": [
+                {
+                    "matcher": "^(run_command|read_file|grep_search|read_url_content|write_file|edit_file|notebook_edit|mcp__.*)$",
+                    "hooks": [{"type": "command", "command": hook_cmd, "timeout": 5}]
+                }
+            ]
+        }
+    }, f, indent=2)
+    f.write("\n")
+PY_CTX_AGY
+        log_ok "[PLUGIN] 'context-mode' berhasil dipasang ke Antigravity CLI ($dst)."
+    fi
+
+    # 2. Pasang ke OpenCode
+    if [ "$target" = "all" ] || [ "$target" = "opencode" ]; then
+        if command -v opencode-v2 >/dev/null 2>&1 && [ -z "${CONTEXT_MODE_PKG_DIR:-}" ]; then
+            log_info "Memasang plugin 'context-mode' ke OpenCode v2..."
+            opencode-v2 plugin add context-mode || log_warn "Gagal lewat opencode-v2 CLI; memperbarui opencode.jsonc langsung."
+        fi
+
+        # Pastikan terdaftar di ~/.config/opencode/opencode.jsonc ("plugins" untuk v2)
+        python3 - "$OPENCODE_CONFIG" << 'PY_CTX_OC'
+import json, os, sys
+cfg_path = sys.argv[1]
+os.makedirs(os.path.dirname(cfg_path), exist_ok=True)
+data = {}
+if os.path.exists(cfg_path):
+    try:
+        with open(cfg_path, "r", encoding="utf-8") as f:
+            raw = f.read().strip()
+            if raw:
+                data = json.loads(raw)
+    except Exception:
+        data = {}
+if "$schema" not in data:
+    data["$schema"] = "https://opencode.ai/config.json"
+plugins = data.get("plugins")
+if not isinstance(plugins, list):
+    plugins = []
+if "context-mode" not in plugins:
+    plugins.append("context-mode")
+data["plugins"] = plugins
+with open(cfg_path, "w", encoding="utf-8") as f:
+    json.dump(data, f, indent=2)
+    f.write("\n")
+PY_CTX_OC
+        log_ok "[PLUGIN] 'context-mode' berhasil dipasang ke OpenCode ($OPENCODE_CONFIG)."
+    fi
 }
 
 # ------------------------------------------------------------------------------
@@ -1014,6 +1182,15 @@ case "$1" in
             run_python_manager "install-plugin" "$REPO_DIR" "termux-notifier"
         elif [ "$preset" = "rtk" ]; then
             run_python_manager "install-plugin" "$REPO_DIR" "rtk"
+        elif [ "$preset" = "context-mode" ]; then
+            if [ -z "$target" ]; then
+                if [ -t 0 ]; then
+                    target="$(prompt_target "context-mode")"
+                else
+                    target="all"
+                fi
+            fi
+            install_context_mode "$target"
         elif [ "$preset" = "agy-fast" ] || [ "$preset" = "agy-global-brain" ] || [ "$preset" = "project-brain" ] || [ "$preset" = "agy-plugins" ] || [ "$preset" = "agy-defaults" ]; then
             install_agy_plugin "$preset"
         else
@@ -1072,7 +1249,7 @@ case "$1" in
         echo -e "${BOLD}${CYAN}Termux AI Tools - Plugin & MCP Installer Usage:${RESET}"
         echo "  plugin.sh                          Buka menu interaktif TUI"
         echo "  plugin.sh status                   Tampilkan status terperinci MCP vs Plugins"
-        echo "  plugin.sh install <preset> [target]Pasang preset MCP / plugin (agy-fast, agy-global-brain, agy-plugins)"
+        echo "  plugin.sh install <preset> [target]Pasang preset MCP / plugin (agy-fast, agy-global-brain, context-mode)"
         echo "  plugin.sh add-custom <id> <target> <command> [args] [env]"
         echo "                                     Pasang custom MCP server ke target"
         echo "  plugin.sh remove <nama> [target]   Hapus MCP server atau plugin (target: agy, opencode, all)"

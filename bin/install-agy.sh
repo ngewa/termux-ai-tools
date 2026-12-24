@@ -517,6 +517,9 @@ if [ -f "$PLUGIN_INSTALLER" ]; then
     log_info "Memasang plugin default Antigravity CLI (agy-fast & agy-global-brain)..."
     bash "$PLUGIN_INSTALLER" install agy-fast || log_warn "Lewati auto-install agy-fast (cek koneksi/git)."
     bash "$PLUGIN_INSTALLER" install agy-global-brain || log_warn "Lewati auto-install agy-global-brain."
+    if command -v npm >/dev/null 2>&1; then
+        bash "$PLUGIN_INSTALLER" install context-mode agy || log_warn "Lewati auto-install context-mode."
+    fi
 fi
 
 log_info "Jalankan 'agy' di terminal Termux Anda."
