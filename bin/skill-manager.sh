@@ -131,6 +131,12 @@ PRESETS = {
         "url": "https://github.com/tirth8205/code-review-graph.git",
         "subpath": "skills/explore-codebase",
         "author": "tirth8205"
+    },
+    "icm-architect": {
+        "name": "icm-architect",
+        "desc": "Interpretable Context Methodology (ICM) architect: folder-based agent workflows & repo restructuring",
+        "url": "https://github.com/RinDig/icm-architect.git",
+        "author": "RinDig"
     }
 }
 
@@ -1354,15 +1360,17 @@ interactive_menu() {
                 echo "  3) ui-ux-pro-max   (Design system, 192 palettes & UI intelligence)"
                 echo "  4) banner-design   (Pembuat banner & visual kreatif)"
                 echo "  5) code-review-graph (Knowledge graph code review)"
+                echo "  6) icm-architect   (Folder-based ICM workflow & repo architect)"
                 echo "  0) Batal"
                 echo ""
-                read -r -p "Pilihan preset [0-5]: " p_choice
+                read -r -p "Pilihan preset [0-6]: " p_choice
                 case "$p_choice" in
                     1) run_python_manager "install" "prompt-master" ;;
                     2) run_python_manager "install" "antislop" ;;
                     3) run_python_manager "install" "ui-ux-pro-max" ;;
                     4) run_python_manager "install" "banner-design" ;;
                     5) run_python_manager "install" "code-review-graph" ;;
+                    6) run_python_manager "install" "icm-architect" ;;
                     *) echo "Dibatalkan." ;;
                 esac
                 echo ""
