@@ -59,6 +59,9 @@ curl -fsSL https://raw.githubusercontent.com/ngewa/termux-ai-tools/main/install.
 # Pasang / Update Antigravity Swap (aswap)
 curl -fsSL https://raw.githubusercontent.com/ngewa/termux-ai-tools/main/install.sh | bash -s -- aswap
 
+# Pasang / Update Pi Coding Agent (pi)
+curl -fsSL https://raw.githubusercontent.com/ngewa/termux-ai-tools/main/install.sh | bash -s -- pi
+
 # Pasang / Update Semua Sekaligus
 curl -fsSL https://raw.githubusercontent.com/ngewa/termux-ai-tools/main/install.sh | bash -s -- all
 ```
@@ -98,6 +101,8 @@ ai                           # Buka menu interaktif TUI
 ai oc [args...]              # Jalankan OpenCode v1 secara langsung
 ai oc2 [args...]             # Jalankan OpenCode v2 secara langsung
 ai agy [args...]             # Jalankan Antigravity CLI secara langsung
+ai obscura [args...]         # Jalankan Obscura headless browser secara langsung (ngewa/obscura-termux)
+ai pi [args...]              # Jalankan Pi Coding Agent secara langsung (@earendil-works/pi-coding-agent)
 ai web [v1|v2]               # Buka OpenCode Web Server & otomatis buka di browser Android
 ai service [cmd] [args...]   # Kelola background web daemon (status, start, stop, logs)
 ai session [cmd] [args...]   # Kelola riwayat sesi, ekspor .md, dan SQLite vacuum
@@ -196,6 +201,7 @@ plugin.sh status                    # Tampilkan status terperinci: pemisah MCP v
 plugin.sh install <preset> [target] # Pasang preset MCP ke target tertentu:
                                     # Target: 'agy' (Antigravity), 'opencode'/'oc', atau 'all' (keduanya)
                                     # Contoh: plugin.sh install termux-device agy
+                                    #         plugin.sh install obscura all
                                     #         plugin.sh install sqlite opencode
                                     #         plugin.sh install fetch all
 plugin.sh add-custom <id> <target> <command> [args] [env] # Pasang Custom MCP Server bebas

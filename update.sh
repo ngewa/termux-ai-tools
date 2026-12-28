@@ -148,6 +148,32 @@ if [ "$HAS_135" = false ]; then
     AGY_LIST+=("1.3.5")
 fi
 
+# 2b. Fetch releases live from GitHub ngewa/obscura-termux
+log_info "Mengambil data rilis Obscura Termux dari GitHub (ngewa/obscura-termux)..."
+OBSCURA_RELEASES_JSON=$(fetch_release_data "$CACHE_DIR/obscura_releases.json" "https://api.github.com/repos/ngewa/obscura-termux/releases?per_page=15" "$FORCE_REFRESH")
+
+OBSCURA_LIST=()
+if [ -n "$OBSCURA_RELEASES_JSON" ]; then
+    mapfile -t OBSCURA_LIST < <(echo "$OBSCURA_RELEASES_JSON" | grep '"tag_name":' | sed -E 's/.*"tag_name": *"([^"]+)".*/\1/' | grep -E '^v?[0-9]+\.[0-9]+' | head -n 6)
+fi
+if [ ${#OBSCURA_LIST[@]} -eq 0 ]; then
+    OBSCURA_LIST=("v0.2.6")
+fi
+OBSCURA_LATEST="${OBSCURA_LIST[0]#v}"
+
+# 2c. Fetch releases live from GitHub earendil-works/pi
+log_info "Mengambil data rilis Pi Coding Agent dari GitHub (earendil-works/pi)..."
+PI_RELEASES_JSON=$(fetch_release_data "$CACHE_DIR/pi_releases.json" "https://api.github.com/repos/earendil-works/pi/releases?per_page=15" "$FORCE_REFRESH")
+
+PI_LIST=()
+if [ -n "$PI_RELEASES_JSON" ]; then
+    mapfile -t PI_LIST < <(echo "$PI_RELEASES_JSON" | grep '"tag_name":' | sed -E 's/.*"tag_name": *"([^"]+)".*/\1/' | grep -E '^v?[0-9]+\.[0-9]+' | head -n 6)
+fi
+if [ ${#PI_LIST[@]} -eq 0 ]; then
+    PI_LIST=("v1.12.0")
+fi
+PI_LATEST="${PI_LIST[0]#v}"
+
 # 3. Detect installed versions
 OPENCODE_INSTALLED="Tidak terpasang"
 if [ -f "$PREFIX/bin/opencode" ]; then
@@ -172,6 +198,28 @@ if [ -f "$PREFIX/bin/agy" ] || [ -f "$PREFIX/share/antigravity-cli/agy.real" ]; 
         AGY_INSTALLED=$(echo "$RAW_AGY" | sed -E 's/.*([0-9]+\.[0-9]+\.[0-9]+).*/\1/')
     else
         AGY_INSTALLED="Unknown"
+    fi
+fi
+
+OBSCURA_INSTALLED="Tidak terpasang"
+if [ -x "$PREFIX/bin/obscura" ]; then
+    if [ -f "$PREFIX/share/obscura-termux/VERSION" ]; then
+        OBSCURA_INSTALLED=$(sed -E 's/^v//' "$PREFIX/share/obscura-termux/VERSION" 2>/dev/null || echo "Unknown")
+    else
+        RAW_OBS=$("$PREFIX/bin/obscura" --version 2>/dev/null || echo "Unknown")
+        OBSCURA_INSTALLED=$(echo "$RAW_OBS" | sed -E 's/.*([0-9]+\.[0-9]+\.[0-9]+).*/\1/')
+    fi
+fi
+
+PI_INSTALLED="Tidak terpasang"
+if [ -x "$PREFIX/bin/pi" ]; then
+    if [ -f "$PREFIX/lib/node_modules/@earendil-works/pi-coding-agent/package.json" ]; then
+        PI_INSTALLED=$(sed -nE 's/^[[:space:]]*"version":[[:space:]]*"([^"]+)".*/\1/p' "$PREFIX/lib/node_modules/@earendil-works/pi-coding-agent/package.json" | head -n1 || echo "Unknown")
+    elif [ -f "$PREFIX/share/pi-coding-agent/VERSION" ]; then
+        PI_INSTALLED=$(sed -E 's/^v//' "$PREFIX/share/pi-coding-agent/VERSION" 2>/dev/null || echo "Unknown")
+    else
+        RAW_PI=$("$PREFIX/bin/pi" --version 2>/dev/null || echo "Unknown")
+        PI_INSTALLED=$(echo "$RAW_PI" | sed -E 's/.*([0-9]+\.[0-9]+\.[0-9]+).*/\1/')
     fi
 fi
 
@@ -221,6 +269,32 @@ for i in "${!AGY_LIST[@]}"; do
     fi
     echo -e "   • ${BOLD}${CYAN}${ver}${RESET}${extra}"
 done
+
+echo -e "\n${BOLD}${GREEN}🕸️  Obscura Browser${RESET} ${CYAN}(github.com/ngewa/obscura-termux)${RESET}:"
+for i in "${!OBSCURA_LIST[@]}"; do
+    ver="${OBSCURA_LIST[$i]}"
+    extra=""
+    if [ "$i" -eq 0 ]; then
+        extra="  ${GREEN}${BOLD}[latest ⭐]${RESET}"
+    fi
+    if [ "${ver#v}" = "${OBSCURA_INSTALLED#v}" ]; then
+        extra="${extra}  ${CYAN}[aktif ✔️]${RESET}"
+    fi
+    echo -e "   • ${BOLD}${CYAN}${ver}${RESET}${extra}"
+done
+
+echo -e "\n${BOLD}${GREEN}🥧 Pi Coding Agent${RESET} ${CYAN}(github.com/earendil-works/pi)${RESET}:"
+for i in "${!PI_LIST[@]}"; do
+    ver="${PI_LIST[$i]}"
+    extra=""
+    if [ "$i" -eq 0 ]; then
+        extra="  ${GREEN}${BOLD}[latest ⭐]${RESET}"
+    fi
+    if [ "${ver#v}" = "${PI_INSTALLED#v}" ]; then
+        extra="${extra}  ${CYAN}[aktif ✔️]${RESET}"
+    fi
+    echo -e "   • ${BOLD}${CYAN}${ver}${RESET}${extra}"
+done
 echo -e "${BOLD}${CYAN}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${RESET}"
 
 # 5. Status Summary Table
@@ -259,6 +333,26 @@ else
     AGY_STATUS="${YELLOW}Versi: ${AGY_INSTALLED}${RESET}"
 fi
 printf "%-18s | %-16s | %-16s | %-10b\n" "Antigravity CLI" "$AGY_INSTALLED" "$AGY_LATEST" "$AGY_STATUS"
+
+# Obscura status
+if [ "$OBSCURA_INSTALLED" = "$OBSCURA_LATEST" ]; then
+    OBSCURA_STATUS="${GREEN}Up-to-date${RESET}"
+elif [ "$OBSCURA_INSTALLED" = "Tidak terpasang" ]; then
+    OBSCURA_STATUS="${YELLOW}Belum ada${RESET}"
+else
+    OBSCURA_STATUS="${YELLOW}Terpasang (${OBSCURA_INSTALLED})${RESET}"
+fi
+printf "%-18s | %-16s | %-16s | %-10b\n" "Obscura Browser" "$OBSCURA_INSTALLED" "$OBSCURA_LATEST" "$OBSCURA_STATUS"
+
+# Pi Coding Agent status
+if [ "$PI_INSTALLED" = "$PI_LATEST" ]; then
+    PI_STATUS="${GREEN}Up-to-date${RESET}"
+elif [ "$PI_INSTALLED" = "Tidak terpasang" ]; then
+    PI_STATUS="${YELLOW}Belum ada${RESET}"
+else
+    PI_STATUS="${YELLOW}Terpasang (${PI_INSTALLED})${RESET}"
+fi
+printf "%-18s | %-16s | %-16s | %-10b\n" "Pi Coding Agent" "$PI_INSTALLED" "$PI_LATEST" "$PI_STATUS"
 echo "----------------------------------------------------------------------"
 echo -e "${YELLOW}Catatan AGY:${RESET} Versi 1.3.5 adalah build teruji paling stabil & kompatibel dengan patch memori Termux."
 echo ""
@@ -335,10 +429,12 @@ custom_switcher() {
     echo -e "  ${GREEN}1)${RESET} OpenCode v1          (Saat ini: ${OPENCODE_INSTALLED})"
     echo -e "  ${GREEN}2)${RESET} OpenCode v2          (Saat ini: ${OPENCODE2_INSTALLED})"
     echo -e "  ${GREEN}3)${RESET} Antigravity CLI (AGY)(Saat ini: ${AGY_INSTALLED})"
+    echo -e "  ${GREEN}4)${RESET} Obscura Browser      (Saat ini: ${OBSCURA_INSTALLED})"
+    echo -e "  ${GREEN}5)${RESET} Pi Coding Agent      (Saat ini: ${PI_INSTALLED})"
     echo -e "  ${RED}0)${RESET} Batal"
     echo ""
     local t_choice=""
-    prompt_read "Pilihan tool [1-3]: " t_choice
+    prompt_read "Pilihan tool [1-5]: " t_choice
 
     case "$t_choice" in
         1)
@@ -366,6 +462,24 @@ custom_switcher() {
             if [ -n "$custom_v" ]; then
                 log_info "Beralih ke Antigravity CLI versi $custom_v..."
                 run_bin_script "bin/install-agy.sh" "$custom_v" --force
+            fi
+            ;;
+        4)
+            local custom_v=""
+            prompt_read "Masukkan versi Obscura Termux target (contoh: v0.2.6): " custom_v
+            custom_v="${custom_v#v}"
+            if [ -n "$custom_v" ]; then
+                log_info "Beralih ke Obscura Termux versi $custom_v..."
+                run_bin_script "bin/install-obscura.sh" "$custom_v" --force
+            fi
+            ;;
+        5)
+            local custom_v=""
+            prompt_read "Masukkan versi Pi Coding Agent target (contoh: 1.12.0): " custom_v
+            custom_v="${custom_v#v}"
+            if [ -n "$custom_v" ]; then
+                log_info "Beralih ke Pi Coding Agent versi $custom_v..."
+                run_bin_script "bin/install-pi.sh" "$custom_v" --force
             fi
             ;;
         *)
@@ -416,6 +530,30 @@ if [ -n "$TARGET" ]; then
             run_bin_script "bin/install-agy.sh" "$SELECTED_VERSION" --force
             exit 0
             ;;
+        obscura)
+            if [ -n "$CUSTOM_VER" ] && [ "$CUSTOM_VER" != "--refresh" ]; then
+                SELECTED_VERSION="${CUSTOM_VER#v}"
+            elif [ -t 0 ]; then
+                choose_version "Obscura Browser" "$OBSCURA_INSTALLED" "${OBSCURA_LIST[@]}" || exit 0
+            else
+                SELECTED_VERSION="$OBSCURA_LATEST"
+            fi
+            log_info "Memulai update / pasang Obscura Termux ke versi $SELECTED_VERSION..."
+            run_bin_script "bin/install-obscura.sh" "$SELECTED_VERSION" --force
+            exit 0
+            ;;
+        pi|pi-coding-agent)
+            if [ -n "$CUSTOM_VER" ] && [ "$CUSTOM_VER" != "--refresh" ]; then
+                SELECTED_VERSION="${CUSTOM_VER#v}"
+            elif [ -t 0 ]; then
+                choose_version "Pi Coding Agent" "$PI_INSTALLED" "${PI_LIST[@]}" || exit 0
+            else
+                SELECTED_VERSION="$PI_LATEST"
+            fi
+            log_info "Memulai update / pasang Pi Coding Agent ke versi $SELECTED_VERSION..."
+            run_bin_script "bin/install-pi.sh" "$SELECTED_VERSION" --force
+            exit 0
+            ;;
         custom|switch)
             custom_switcher
             exit 0
@@ -445,10 +583,12 @@ echo -e "  ${GREEN}2)${RESET} OpenCode v2          (Pilih / Ganti versi)"
 echo -e "  ${GREEN}3)${RESET} Antigravity CLI (AGY)(Pilih / Ganti versi)"
 echo -e "  ${GREEN}4)${RESET} Update Semua Tools   (Rilis terbaru)"
 echo -e "  ${CYAN}5)${RESET} Ganti Versi Kustom   (Ketik versi bebas langsung)"
+echo -e "  ${GREEN}7)${RESET} Obscura Browser      (Pilih / Ganti versi)"
+echo -e "  ${GREEN}8)${RESET} Pi Coding Agent      (Pilih / Ganti versi)"
 echo -e "  ${YELLOW}6)${RESET} Keluar"
 echo ""
 choice=""
-prompt_read "Masukkan pilihan [1-6]: " choice
+prompt_read "Masukkan pilihan [1-8]: " choice
 
 case "$choice" in
     1)
@@ -481,6 +621,18 @@ case "$choice" in
         ;;
     5)
         custom_switcher
+        ;;
+    7)
+        if choose_version "Obscura Browser" "$OBSCURA_INSTALLED" "${OBSCURA_LIST[@]}"; then
+            log_info "Memulai pemasangan Obscura Termux versi ${SELECTED_VERSION}..."
+            run_bin_script "bin/install-obscura.sh" "$SELECTED_VERSION" --force
+        fi
+        ;;
+    8)
+        if choose_version "Pi Coding Agent" "$PI_INSTALLED" "${PI_LIST[@]}"; then
+            log_info "Memulai pemasangan Pi Coding Agent versi ${SELECTED_VERSION}..."
+            run_bin_script "bin/install-pi.sh" "$SELECTED_VERSION" --force
+        fi
         ;;
     *)
         echo "Selesai."

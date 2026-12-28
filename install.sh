@@ -86,14 +86,33 @@ detect_tool_status() {
 }
 
 show_menu() {
-    local v1_ver v2_ver agy_ver aswap_ver
+    local v1_ver v2_ver agy_ver aswap_ver obscura_ver
     v1_ver="$(detect_tool_status "$PREFIX/bin/opencode" "opencode")"
     v2_ver="$(detect_tool_status "$PREFIX/bin/opencode-v2" "opencode")"
     agy_ver="$(detect_tool_status "$PREFIX/bin/agy" "antigravity")"
+    if [ -x "$PREFIX/bin/obscura" ]; then
+        if [ -f "$PREFIX/share/obscura-termux/VERSION" ]; then
+            obscura_ver="${CYAN}($(cat "$PREFIX/share/obscura-termux/VERSION" 2>/dev/null))${RESET}"
+        else
+            obscura_ver="$(detect_tool_status "$PREFIX/bin/obscura" "obscura")"
+        fi
+    else
+        obscura_ver="${DIM}[Belum terpasang]${RESET}"
+    fi
     if command -v aswap >/dev/null 2>&1; then
         aswap_ver="${CYAN}(Terpasang)${RESET}"
     else
         aswap_ver="${DIM}[Belum terpasang]${RESET}"
+    fi
+    local pi_ver
+    if [ -x "$PREFIX/bin/pi" ]; then
+        if [ -f "$PREFIX/share/pi-coding-agent/VERSION" ]; then
+            pi_ver="${CYAN}(v$(sed -E 's/^v//' "$PREFIX/share/pi-coding-agent/VERSION" 2>/dev/null))${RESET}"
+        else
+            pi_ver="$(detect_tool_status "$PREFIX/bin/pi" "pi")"
+        fi
+    else
+        pi_ver="${DIM}[Belum terpasang]${RESET}"
     fi
 
     clear 2>/dev/null || true
@@ -108,6 +127,8 @@ show_menu() {
     printf "   ${GREEN}%2s)${RESET} ${BOLD}%-24s${RESET} %b\n" "2" "OpenCode v2" "${v2_ver}"
     printf "   ${GREEN}%2s)${RESET} ${BOLD}%-24s${RESET} %b\n" "3" "Antigravity CLI (agy)" "${agy_ver}"
     printf "   ${GREEN}%2s)${RESET} ${BOLD}%-24s${RESET} %b\n" "4" "Antigravity Swap (aswap)" "${aswap_ver}"
+    printf "   ${GREEN}%2s)${RESET} ${BOLD}%-24s${RESET} %b\n" "21" "Obscura Browser" "${obscura_ver}"
+    printf "   ${GREEN}%2s)${RESET} ${BOLD}%-24s${RESET} %b\n" "22" "Pi Coding Agent (pi)" "${pi_ver}"
     printf "   ${GREEN}%2s)${RESET} ${BOLD}%-24s${RESET} ${DIM}%s${RESET}\n" "5" "Install / Update Semua" "(v1, v2 & agy sekaligus)"
     printf "   ${GREEN}%2s)${RESET} ${BOLD}%-24s${RESET} ${DIM}%s${RESET}\n" "6" "Cek Update & Versi Live" "(Rilis GitHub & switcher)"
     echo ""
@@ -139,12 +160,14 @@ show_menu() {
     echo ""
 
     local opt=""
-    prompt_read "Masukkan pilihan [0-20]: " opt
+    prompt_read "Masukkan pilihan [0-22]: " opt
     case "$opt" in
         1)  run_script "bin/install-opencode.sh" ;;
         2)  run_script "bin/install-opencode-v2.sh" ;;
         3)  run_script "bin/install-agy.sh" ;;
         4)  install_aswap ;;
+        21) run_script "bin/install-obscura.sh" ;;
+        22) run_script "bin/install-pi.sh" ;;
         5)
             run_script "bin/install-opencode.sh"
             run_script "bin/install-opencode-v2.sh"
@@ -189,6 +212,14 @@ case "${1:-}" in
     agy|--agy)
         shift
         run_script "bin/install-agy.sh" "$@"
+        ;;
+    obscura|--obscura)
+        shift
+        run_script "bin/install-obscura.sh" "$@"
+        ;;
+    pi|pi-coding-agent|--pi)
+        shift
+        run_script "bin/install-pi.sh" "$@"
         ;;
     all|--all)
         run_script "bin/install-opencode.sh"

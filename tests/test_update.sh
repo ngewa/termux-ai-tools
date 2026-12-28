@@ -71,6 +71,12 @@ assert_output_contains "Output menampilkan section OpenCode v1" "OpenCode v1 (gi
 # Test 5: Output contains AGY upstream section
 assert_output_contains "Output menampilkan section Antigravity CLI (AGY)" "Antigravity CLI (AGY)" "$UPDATE_BIN" --check
 
+# Test 5b: Output contains Obscura upstream section
+assert_output_contains "Output menampilkan section Obscura Browser" "Obscura Browser (github.com/ngewa/obscura-termux)" "$UPDATE_BIN" --check
+
+# Test 5c: Output contains Pi Coding Agent upstream section
+assert_output_contains "Output menampilkan section Pi Coding Agent" "Pi Coding Agent (github.com/earendil-works/pi)" "$UPDATE_BIN" --check
+
 # Test 6: Output contains latest marker
 assert_output_contains "Output menandai rilis terbaru dengan badge [latest" "[latest" "$UPDATE_BIN" --check
 

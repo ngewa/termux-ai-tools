@@ -85,6 +85,38 @@ remove_agy() {
     fi
 }
 
+remove_obscura() {
+    log_info "Menghapus Obscura Termux..."
+
+    if dpkg -l 2>/dev/null | grep -q "^ii  obscura "; then
+        log_info "Menghapus paket deb 'obscura' via dpkg..."
+        dpkg -r obscura 2>/dev/null || true
+    fi
+
+    rm -f "$PREFIX/bin/obscura" "$PREFIX/bin/obscura-worker"
+    rm -rf "$PREFIX/share/obscura-termux"
+    log_ok "Biner obscura dan obscura-worker berhasil dihapus."
+}
+
+remove_pi() {
+    local purge="$1"
+    log_info "Menghapus Pi Coding Agent..."
+
+    if command -v npm >/dev/null 2>&1; then
+        npm uninstall -g @earendil-works/pi-coding-agent >/dev/null 2>&1 || true
+    fi
+
+    rm -f "$PREFIX/bin/pi"
+    rm -rf "$PREFIX/share/pi-coding-agent"
+    log_ok "Biner Pi Coding Agent berhasil dihapus."
+
+    if [ "$purge" = "true" ]; then
+        log_warn "Menghapus konfigurasi dan data user Pi Coding Agent..."
+        rm -rf "$HOME_DIR/.pi"
+        log_ok "Konfigurasi Pi Coding Agent berhasil dibersihkan."
+    fi
+}
+
 TARGET="$1"
 PURGE_FLAG="false"
 
@@ -122,21 +154,32 @@ case "$TARGET" in
         ask_purge
         remove_agy "$PURGE_FLAG"
         ;;
+    obscura|--obscura)
+        remove_obscura
+        ;;
+    pi|pi-coding-agent|--pi)
+        ask_purge
+        remove_pi "$PURGE_FLAG"
+        ;;
     all|--all)
         ask_purge
         remove_opencode_v1 "$PURGE_FLAG"
         remove_opencode_v2 "$PURGE_FLAG"
         remove_agy "$PURGE_FLAG"
+        remove_obscura
+        remove_pi "$PURGE_FLAG"
         ;;
     *)
         echo -e "${BOLD}${RED}=== Menu Uninstall Termux AI Tools ===${RESET}"
         echo "1) Uninstall OpenCode v1"
         echo "2) Uninstall OpenCode v2"
         echo "3) Uninstall Antigravity CLI (agy)"
-        echo "4) Uninstall Semua (OpenCode & AGY)"
-        echo "5) Batal / Keluar"
+        echo "4) Uninstall Semua (OpenCode, AGY, Obscura & Pi)"
+        echo "5) Uninstall Obscura Browser"
+        echo "6) Uninstall Pi Coding Agent"
+        echo "7) Batal / Keluar"
         echo ""
-        read -r -p "Pilihan Anda [1-5]: " opt
+        read -r -p "Pilihan Anda [1-7]: " opt
         case "$opt" in
             1)
                 ask_purge
@@ -155,6 +198,15 @@ case "$TARGET" in
                 remove_opencode_v1 "$PURGE_FLAG"
                 remove_opencode_v2 "$PURGE_FLAG"
                 remove_agy "$PURGE_FLAG"
+                remove_obscura
+                remove_pi "$PURGE_FLAG"
+                ;;
+            5)
+                remove_obscura
+                ;;
+            6)
+                ask_purge
+                remove_pi "$PURGE_FLAG"
                 ;;
             *)
                 echo "Dibatalkan."

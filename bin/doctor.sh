@@ -427,6 +427,36 @@ else
     echo -e "  [INFO] Antigravity CLI: Belum terpasang di sistem"
 fi
 
+# Obscura Termux
+if [ -x "$PREFIX/bin/obscura" ]; then
+    TOTAL_CHECKS=$((TOTAL_CHECKS + 1))
+    OBS_VER=$("$PREFIX/bin/obscura" --version 2>/dev/null | head -n1 || echo "Error")
+    if [ "$OBS_VER" != "Error" ] && [ -n "$OBS_VER" ]; then
+        echo -e "  [${PASS}] Obscura Browser: ${GREEN}Terpasang (${OBS_VER})${RESET}"
+        PASSED_CHECKS=$((PASSED_CHECKS + 1))
+    else
+        echo -e "  [${FAIL}] Obscura Browser: ${RED}Biner gagal dieksekusi${RESET}"
+        ERRORS=$((ERRORS + 1))
+    fi
+else
+    echo -e "  [INFO] Obscura Browser: Belum terpasang di sistem"
+fi
+
+# Pi Coding Agent
+if [ -x "$PREFIX/bin/pi" ]; then
+    TOTAL_CHECKS=$((TOTAL_CHECKS + 1))
+    PI_VER=$("$PREFIX/bin/pi" --version 2>/dev/null | head -n1 || echo "Error")
+    if [ "$PI_VER" != "Error" ] && [ -n "$PI_VER" ]; then
+        echo -e "  [${PASS}] Pi Coding Agent: ${GREEN}Terpasang (${PI_VER})${RESET}"
+        PASSED_CHECKS=$((PASSED_CHECKS + 1))
+    else
+        echo -e "  [${FAIL}] Pi Coding Agent: ${RED}Biner gagal dieksekusi${RESET}"
+        ERRORS=$((ERRORS + 1))
+    fi
+else
+    echo -e "  [INFO] Pi Coding Agent: Belum terpasang di sistem"
+fi
+
 # ------------------------------------------------------------------------------
 # 6. Status Kredensial & Autentikasi
 # ------------------------------------------------------------------------------

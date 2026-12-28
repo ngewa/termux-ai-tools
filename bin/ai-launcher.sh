@@ -77,6 +77,15 @@ case "$1" in
             exit 1
         fi
         ;;
+    pi|pi-coding-agent)
+        shift
+        if [ -x "$PREFIX/bin/pi" ]; then
+            exec "$PREFIX/bin/pi" "$@"
+        else
+            echo -e "${RED}[ERROR]${RESET} Pi Coding Agent belum terpasang. Jalankan: install.sh pi"
+            exit 1
+        fi
+        ;;
     web)
         shift
         if [ -f "$TOOLS_DIR/service.sh" ]; then
@@ -168,6 +177,7 @@ case "$1" in
         echo -e "  ${GREEN}ai oc2 [args...]${RESET}         Jalankan OpenCode v2 langsung"
         echo -e "  ${GREEN}ai agy [args...]${RESET}         Jalankan Antigravity CLI langsung"
         echo -e "  ${GREEN}ai obscura [args...]${RESET}     Jalankan Obscura headless browser langsung"
+        echo -e "  ${GREEN}ai pi [args...]${RESET}          Jalankan Pi Coding Agent langsung"
         echo -e "  ${GREEN}ai web${RESET}                   Buka mode Web UI OpenCode & Browser"
         echo -e "  ${CYAN}ai skill [args...]${RESET}       Kelola AI Agent Skills (Prompt Master, Antislop, UI)"
         echo -e "  ${CYAN}ai agent [args...]${RESET}       Kelola AI Personas & Subagents (Roblox, Toolkit)"
