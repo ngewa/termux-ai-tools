@@ -48,7 +48,7 @@ mkdir -p "$HOME_DIR/.gemini/antigravity-cli"
 # ------------------------------------------------------------------------------
 run_python_helper() {
     python3 - "$@" << 'EOF'
-import sys, os, json, urllib.request, urllib.error, ssl
+import sys, os, json, re, shlex, urllib.request, urllib.error, urllib.parse, ssl
 
 HOME = os.path.expanduser("~")
 AUTH_PATH = os.path.join(HOME, ".local/share/opencode/auth.json")
@@ -421,16 +421,20 @@ def set_provider_target(pid, target):
     if target not in TARGET_TOOLS:
         target = "all"
 
-    # 1. Update auth.json
-    auth_entry = auth_data.get(pid, {})
-    auth_entry["type"] = "api"
-    auth_entry["key"] = key
-    auth_entry["target"] = target
-    auth_entry["baseURL"] = base_url
-    auth_entry["model"] = model
-    auth_entry["apiMode"] = api_mode
-    auth_data[pid] = auth_entry
-    save_auth(auth_data)
+    # 1. Update auth.json (omit empty keyless entries to avoid breaking OpenCode auth)
+    if key:
+        auth_entry = auth_data.get(pid, {})
+        auth_entry["type"] = "api"
+        auth_entry["key"] = key
+        auth_entry["target"] = target
+        auth_entry["baseURL"] = base_url
+        auth_entry["model"] = model
+        auth_entry["apiMode"] = api_mode
+        auth_data[pid] = auth_entry
+        save_auth(auth_data)
+    elif pid in auth_data:
+        del auth_data[pid]
+        save_auth(auth_data)
 
     # 2. Update opencode.jsonc
     providers_dict = config_data.get("provider", {})
@@ -442,8 +446,12 @@ def set_provider_target(pid, target):
         prov_item["name"] = name
         prov_item["npm"] = "@ai-sdk/openai-compatible"
         prov_options = prov_item.get("options", {})
-        prov_options["baseURL"] = base_url
-        prov_options["apiKey"] = key
+        if base_url:
+            prov_options["baseURL"] = base_url
+        if key:
+            prov_options["apiKey"] = key
+        else:
+            prov_options.pop("apiKey", None)
         prov_options["apiMode"] = api_mode
         prov_item["options"] = prov_options
         if model:
@@ -472,8 +480,12 @@ def set_provider_target(pid, target):
 
     if target in ("all", "agy"):
         agy_entry = agy_providers.get(pid, {})
-        agy_entry["apiKey"] = key
-        agy_entry["baseURL"] = base_url
+        if key:
+            agy_entry["apiKey"] = key
+        else:
+            agy_entry.pop("apiKey", None)
+        if base_url:
+            agy_entry["baseURL"] = base_url
         agy_entry["model"] = model
         agy_entry["apiMode"] = api_mode
         agy_providers[pid] = agy_entry
@@ -541,6 +553,125 @@ def mask_key(key):
     if len(key) <= 12:
         return key[:3] + "..." + key[-2:]
     return key[:8] + "..." + key[-4:]
+
+def normalize_base_url(url):
+    u = (url or "").strip().rstrip("/")
+    for suffix in ("/chat/completions", "/responses", "/completions"):
+        if u.endswith(suffix):
+            u = u[:-len(suffix)].rstrip("/")
+    return u
+
+def is_provider_configured(pid, auth_data, config_data, agy_data, target="auto"):
+    has_auth_key = bool(auth_data.get(pid, {}).get("key"))
+    has_oc = isinstance(config_data.get("provider"), dict) and pid in config_data["provider"]
+    has_agy = isinstance(agy_data.get("providers"), dict) and pid in agy_data["providers"]
+    if target == "opencode":
+        return has_oc or has_auth_key
+    if target == "agy":
+        return has_agy or has_auth_key
+    return has_oc or has_agy or has_auth_key
+
+def suggest_provider_id(base_url):
+    try:
+        host = (urllib.parse.urlparse(base_url).hostname or "").lower()
+    except Exception:
+        host = ""
+    if not host:
+        return "custom"
+    # Known suffixes -> clean short ID
+    parts = [p for p in host.split(".") if p]
+    if len(parts) >= 2 and parts[-1] in ("net", "com", "org", "io", "ai", "dev", "app", "cloud", "id"):
+        slug = parts[-2]
+    else:
+        slug = parts[0]
+    slug = re.sub(r"[^a-z0-9_-]", "", slug)
+    return slug or "custom"
+
+def parse_curl_command(raw_text):
+    # Join backslash-newline continuations for multi-line pasted curl commands
+    cleaned = re.sub(r"\\\r?\n", " ", raw_text or "").strip()
+    if not cleaned:
+        return {"error": "Input perintah cURL kosong."}
+    try:
+        tokens = shlex.split(cleaned)
+    except ValueError as e:
+        return {"error": f"Format perintah cURL tidak valid: {e}"}
+
+    if not tokens:
+        return {"error": "Input perintah cURL kosong."}
+
+    url = ""
+    api_key = ""
+    model = ""
+    data_payload = ""
+
+    i = 0
+    while i < len(tokens):
+        tok = tokens[i]
+        if tok == "--url" and i + 1 < len(tokens):
+            url = tokens[i + 1]
+            i += 2
+            continue
+        elif tok in ("-H", "--header") and i + 1 < len(tokens):
+            hdr = tokens[i + 1]
+            if ":" in hdr:
+                hk, hv = hdr.split(":", 1)
+                hk_l = hk.strip().lower()
+                hv_s = hv.strip()
+                if hk_l == "authorization":
+                    if hv_s.lower().startswith("bearer "):
+                        cand = hv_s[7:].strip()
+                        if cand:
+                            api_key = cand
+                    elif hv_s:
+                        api_key = hv_s
+                elif hk_l == "x-api-key" and hv_s:
+                    api_key = hv_s
+            i += 2
+            continue
+        elif tok in ("-d", "--data", "--data-raw", "--data-binary", "--data-ascii") and i + 1 < len(tokens):
+            data_payload = tokens[i + 1]
+            i += 2
+            continue
+        elif tok.startswith("--data-raw="):
+            data_payload = tok.split("=", 1)[1]
+        elif tok.startswith("--data="):
+            data_payload = tok.split("=", 1)[1]
+        elif tok.startswith("http://") or tok.startswith("https://"):
+            if not url:
+                url = tok
+        i += 1
+
+    if not url:
+        return {"error": "URL endpoint (http/https) tidak ditemukan di perintah cURL."}
+
+    api_mode = "auto"
+    url_path = (urllib.parse.urlparse(url).path or "").rstrip("/")
+    if url_path.endswith("/chat/completions"):
+        api_mode = "chat_completions"
+    elif url_path.endswith("/responses"):
+        api_mode = "responses"
+
+    base_url = normalize_base_url(url)
+
+    if data_payload:
+        try:
+            body = json.loads(data_payload)
+            if isinstance(body, dict) and body.get("model"):
+                model = str(body["model"]).strip()
+        except Exception:
+            m = re.search(r'"model"\s*:\s*"([^"]+)"', data_payload)
+            if m:
+                model = m.group(1).strip()
+
+    prov_id = suggest_provider_id(base_url)
+    return {
+        "provider": prov_id,
+        "base_url": base_url,
+        "model": model,
+        "api_mode": api_mode,
+        "api_key": api_key,
+    }
 
 def get_provider_details(pid, auth_data, config_data, agy_data):
     auth_entry = auth_data.get(pid, {})
@@ -638,12 +769,14 @@ if cmd in ("list", "status"):
     for pid in all_pids:
         details = get_provider_details(pid, auth_data, config_data, agy_data)
         has_key = bool(details["key"])
+        has_cfg = is_provider_configured(pid, auth_data, config_data, agy_data)
+        is_ready = has_key or has_cfg
         is_dis_oc = is_provider_disabled_opencode(pid, config_data, auth_data)
         is_dis_agy = is_provider_disabled_agy(pid, agy_data, auth_data)
         is_dis = is_provider_disabled(pid, config_data, auth_data, agy_data, target=details["target"])
-        st_str = format_status(is_dis, has_key)
+        st_str = format_status(is_dis, is_ready)
 
-        if not has_key and not is_dis and pid in KNOWN_PROVIDERS:
+        if not is_ready and not is_dis and pid in KNOWN_PROVIDERS:
             tgt_display = "-"
             mode_display = "-"
         else:
@@ -656,11 +789,11 @@ if cmd in ("list", "status"):
             else:
                 mode_display = mode_lbl
 
-        masked = mask_key(details["key"]) if has_key else "-"
+        masked = mask_key(details["key"]) if has_key else ("Tanpa Key" if has_cfg else "-")
         name_str = details["name"] if pid in KNOWN_PROVIDERS else f"{details['name']} (Custom)"
         print(f"{pid:<12} {name_str[:17]:<18} {st_str} {tgt_display:<12} {mode_display:<16} {masked:<18}")
 
-        if has_key or is_dis or pid not in KNOWN_PROVIDERS:
+        if is_ready or is_dis or pid not in KNOWN_PROVIDERS:
             base_show = details["base_url"] or "(bawaan provider)"
             mod_show = details["model"] or "(bawaan provider)"
             mode_full = API_MODES.get(details["api_mode"], {}).get("label", details["api_mode"])
@@ -712,6 +845,29 @@ elif cmd == "get":
     else:
         print("")
 
+elif cmd == "get-raw":
+    if len(sys.argv) < 3:
+        sys.exit(1)
+    provider = sys.argv[2].lower()
+    auth_data = load_auth()
+    config_data = load_config()
+    agy_data = load_agy_settings()
+    print(get_provider_details(provider, auth_data, config_data, agy_data).get("key", ""))
+
+elif cmd == "parse-curl":
+    raw_curl = sys.argv[2] if len(sys.argv) > 2 else sys.stdin.read()
+    parsed = parse_curl_command(raw_curl)
+    if "error" in parsed:
+        print(f"ERROR:{parsed['error']}")
+        sys.exit(1)
+    print(f"PROVIDER_ID:{parsed['provider']}")
+    print(f"BASE_URL:{parsed['base_url']}")
+    print(f"MODEL:{parsed['model']}")
+    print(f"API_MODE:{parsed['api_mode']}")
+    print(f"HAS_KEY:{'1' if parsed['api_key'] else '0'}")
+    print(f"API_KEY_MASKED:{mask_key(parsed['api_key']) if parsed['api_key'] else 'Tanpa Key'}")
+    print(f"API_KEY:{parsed['api_key']}")
+
 elif cmd == "info":
     if len(sys.argv) < 3:
         print("Usage: info <provider>")
@@ -724,11 +880,15 @@ elif cmd == "info":
     is_dis_oc = is_provider_disabled_opencode(provider, config_data, auth_data)
     is_dis_agy = is_provider_disabled_agy(provider, agy_data, auth_data)
     is_dis = is_provider_disabled(provider, config_data, auth_data, agy_data, target=details["target"])
-    status_str = "NONAKTIF" if is_dis else ("AKTIF" if details["key"] else "BELUM_DIATUR")
-    status_oc_str = "NONAKTIF" if is_dis_oc else ("AKTIF" if details["key"] else "BELUM_DIATUR")
-    status_agy_str = "NONAKTIF" if is_dis_agy else ("AKTIF" if details["key"] else "BELUM_DIATUR")
+    has_cfg = is_provider_configured(provider, auth_data, config_data, agy_data)
+    has_oc_cfg = is_provider_configured(provider, auth_data, config_data, agy_data, target="opencode")
+    has_agy_cfg = is_provider_configured(provider, auth_data, config_data, agy_data, target="agy")
+    status_str = "NONAKTIF" if is_dis else ("AKTIF" if has_cfg else "BELUM_DIATUR")
+    status_oc_str = "NONAKTIF" if is_dis_oc else ("AKTIF" if has_oc_cfg else "BELUM_DIATUR")
+    status_agy_str = "NONAKTIF" if is_dis_agy else ("AKTIF" if has_agy_cfg else "BELUM_DIATUR")
     mode_info = API_MODES.get(details["api_mode"], {"label": details["api_mode"], "desc": ""})
     target_name = TARGET_TOOLS.get(details["target"], details["target"])
+    key_display = mask_key(details["key"]) if details["key"] else ("Tanpa Key" if has_cfg else "")
 
     print(f"ID:{details['id']}")
     print(f"NAMA:{details['name']}")
@@ -739,32 +899,35 @@ elif cmd == "info":
     print(f"BASE_URL:{details['base_url']}")
     print(f"MODEL:{details['model']}")
     print(f"API_MODE:{details['api_mode']}:{mode_info['label']}")
-    print(f"API_KEY:{mask_key(details['key'])}")
+    print(f"API_KEY:{key_display}")
 
 elif cmd == "set":
     # Arguments:
     # 2: provider
-    # 3: key
+    # 3: key (empty string or __NONE__ for keyless provider)
     # 4: target (optional: all, opencode, agy; default: all)
     # 5: baseURL (optional)
     # 6: model (optional)
     # 7: apiMode (optional: auto, chat_completions, responses, responses_compat; default: auto)
+    # 8: name (optional display name)
     if len(sys.argv) < 4:
-        print("Usage: set <provider> <key> [target] [baseURL] [model] [apiMode]")
+        print("Usage: set <provider> <key|__NONE__> [target] [baseURL] [model] [apiMode] [name]")
         sys.exit(1)
     provider = sys.argv[2].lower()
-    key = sys.argv[3].strip()
-    if not key:
-        print("Error: API Key tidak boleh kosong.")
-        sys.exit(1)
+    raw_key = sys.argv[3].strip()
+    key = "" if raw_key in ("", "__NONE__", "__CLEAR__") else raw_key
 
     target = sys.argv[4].lower() if len(sys.argv) > 4 and sys.argv[4].strip() else "all"
     if target not in TARGET_TOOLS:
         target = "all"
 
-    base_url = sys.argv[5].strip() if len(sys.argv) > 5 else ""
+    base_url = normalize_base_url(sys.argv[5]) if len(sys.argv) > 5 else ""
     if not base_url and provider in KNOWN_PROVIDERS:
         base_url = KNOWN_PROVIDERS[provider].get("base_url", "")
+
+    if not key and not base_url:
+        print("Error: Untuk provider tanpa API Key, Base URL wajib diisi.")
+        sys.exit(1)
 
     model = sys.argv[6].strip() if len(sys.argv) > 6 else ""
     if not model and provider in KNOWN_PROVIDERS and KNOWN_PROVIDERS[provider].get("default_models"):
@@ -772,22 +935,28 @@ elif cmd == "set":
 
     api_mode = sys.argv[7].lower() if len(sys.argv) > 7 and sys.argv[7].strip() else ""
     if not api_mode or api_mode not in API_MODES:
-        api_mode = KNOWN_PROVIDERS.get(provider, {}).get("default_mode", "auto")
+        api_mode = KNOWN_PROVIDERS.get(provider, {}).get("default_mode", "chat_completions" if provider not in KNOWN_PROVIDERS else "auto")
 
-    # 1. Update auth.json
+    custom_name = sys.argv[8].strip() if len(sys.argv) > 8 else ""
+
+    # 1. Update auth.json (remove entry when keyless so OpenCode doesn't read an empty key)
     auth_data = load_auth()
-    auth_entry = auth_data.get(provider, {})
-    auth_entry["type"] = "api"
-    auth_entry["key"] = key
-    auth_entry["target"] = target
-    auth_entry["baseURL"] = base_url
-    auth_entry["model"] = model
-    auth_entry["apiMode"] = api_mode
-    auth_entry.pop("disabled", None)
-    auth_entry.pop("disabled_opencode", None)
-    auth_entry.pop("disabled_agy", None)
-    auth_data[provider] = auth_entry
-    save_auth(auth_data)
+    if key:
+        auth_entry = auth_data.get(provider, {})
+        auth_entry["type"] = "api"
+        auth_entry["key"] = key
+        auth_entry["target"] = target
+        auth_entry["baseURL"] = base_url
+        auth_entry["model"] = model
+        auth_entry["apiMode"] = api_mode
+        auth_entry.pop("disabled", None)
+        auth_entry.pop("disabled_opencode", None)
+        auth_entry.pop("disabled_agy", None)
+        auth_data[provider] = auth_entry
+        save_auth(auth_data)
+    elif provider in auth_data:
+        del auth_data[provider]
+        save_auth(auth_data)
 
     # 2. Update opencode.jsonc if target is all or opencode
     config_data = load_config()
@@ -796,12 +965,16 @@ elif cmd == "set":
         if not isinstance(providers_dict, dict):
             providers_dict = {}
         prov_item = providers_dict.get(provider, {})
-        prov_name = KNOWN_PROVIDERS.get(provider, {}).get("name") or prov_item.get("name") or provider.capitalize()
+        prov_name = custom_name or KNOWN_PROVIDERS.get(provider, {}).get("name") or prov_item.get("name") or provider.capitalize()
         prov_item["name"] = prov_name
         prov_item["npm"] = "@ai-sdk/openai-compatible"
         prov_options = prov_item.get("options", {})
-        prov_options["baseURL"] = base_url
-        prov_options["apiKey"] = key
+        if base_url:
+            prov_options["baseURL"] = base_url
+        if key:
+            prov_options["apiKey"] = key
+        else:
+            prov_options.pop("apiKey", None)
         prov_options["apiMode"] = api_mode
         prov_item["options"] = prov_options
         if model:
@@ -825,8 +998,12 @@ elif cmd == "set":
         if not isinstance(agy_providers, dict):
             agy_providers = {}
         agy_entry = agy_providers.get(provider, {})
-        agy_entry["apiKey"] = key
-        agy_entry["baseURL"] = base_url
+        if key:
+            agy_entry["apiKey"] = key
+        else:
+            agy_entry.pop("apiKey", None)
+        if base_url:
+            agy_entry["baseURL"] = base_url
         agy_entry["model"] = model
         agy_entry["apiMode"] = api_mode
         agy_entry.pop("disabled", None)
@@ -841,7 +1018,7 @@ elif cmd == "set":
     # 4. Enable provider for target
     set_provider_disabled(provider, disabled=False, target=target)
 
-    print(f"OK:{mask_key(key)}:{target}:{api_mode}")
+    print(f"OK:{mask_key(key) or 'NO_KEY'}:{target}:{api_mode}")
 
 elif cmd == "configured-list":
     auth_data = load_auth()
@@ -903,7 +1080,7 @@ elif cmd in ("tool-list", "tool_list", "list-tool"):
         if is_conn:
             st = "NONAKTIF" if is_dis else "AKTIF"
             mode_lbl = API_MODES.get(details["api_mode"], {}).get("label", details["api_mode"])
-            m_key = mask_key(details["key"]) if has_k else "(belum ada key)"
+            m_key = mask_key(details["key"]) if has_k else "Tanpa Key"
             m_mod = details["model"] or "(bawaan)"
             m_url = details["base_url"] or "(default)"
             results.append(f"{pid}|{details['name']}|{st}|{details['target']}|{mode_lbl}|{m_key}|{m_mod}|{m_url}")
@@ -928,24 +1105,37 @@ elif cmd == "edit":
     if target not in TARGET_TOOLS:
         target = details["target"] or "all"
 
-    base_url = sys.argv[4].strip() if len(sys.argv) > 4 and sys.argv[4].strip() != "__KEEP__" else details["base_url"]
+    base_url = normalize_base_url(sys.argv[4]) if len(sys.argv) > 4 and sys.argv[4].strip() != "__KEEP__" else details["base_url"]
     model = sys.argv[5].strip() if len(sys.argv) > 5 and sys.argv[5].strip() != "__KEEP__" else details["model"]
     api_mode = sys.argv[6].lower() if len(sys.argv) > 6 and sys.argv[6].strip() and sys.argv[6].strip() != "__KEEP__" else details["api_mode"]
     if api_mode not in API_MODES:
         api_mode = details["api_mode"] or "auto"
 
-    key = sys.argv[7].strip() if len(sys.argv) > 7 and sys.argv[7].strip() != "__KEEP__" else details["key"]
+    if len(sys.argv) > 7:
+        raw_k = sys.argv[7].strip()
+        if raw_k == "__KEEP__":
+            key = details["key"]
+        elif raw_k in ("__NONE__", "__CLEAR__", ""):
+            key = ""
+        else:
+            key = raw_k
+    else:
+        key = details["key"]
 
-    # 1. Update auth.json
-    auth_entry = auth_data.get(provider, {})
-    auth_entry["type"] = "api"
-    auth_entry["key"] = key
-    auth_entry["target"] = target
-    auth_entry["baseURL"] = base_url
-    auth_entry["model"] = model
-    auth_entry["apiMode"] = api_mode
-    auth_data[provider] = auth_entry
-    save_auth(auth_data)
+    # 1. Update auth.json (remove entry when keyless)
+    if key:
+        auth_entry = auth_data.get(provider, {})
+        auth_entry["type"] = "api"
+        auth_entry["key"] = key
+        auth_entry["target"] = target
+        auth_entry["baseURL"] = base_url
+        auth_entry["model"] = model
+        auth_entry["apiMode"] = api_mode
+        auth_data[provider] = auth_entry
+        save_auth(auth_data)
+    elif provider in auth_data:
+        del auth_data[provider]
+        save_auth(auth_data)
 
     # 2. Update opencode.jsonc
     if target in ("all", "opencode"):
@@ -957,8 +1147,12 @@ elif cmd == "edit":
         prov_item["name"] = prov_name
         prov_item["npm"] = "@ai-sdk/openai-compatible"
         prov_options = prov_item.get("options", {})
-        prov_options["baseURL"] = base_url
-        prov_options["apiKey"] = key
+        if base_url:
+            prov_options["baseURL"] = base_url
+        if key:
+            prov_options["apiKey"] = key
+        else:
+            prov_options.pop("apiKey", None)
         prov_options["apiMode"] = api_mode
         prov_item["options"] = prov_options
         if model:
@@ -981,8 +1175,12 @@ elif cmd == "edit":
         if not isinstance(agy_providers, dict):
             agy_providers = {}
         agy_entry = agy_providers.get(provider, {})
-        agy_entry["apiKey"] = key
-        agy_entry["baseURL"] = base_url
+        if key:
+            agy_entry["apiKey"] = key
+        else:
+            agy_entry.pop("apiKey", None)
+        if base_url:
+            agy_entry["baseURL"] = base_url
         agy_entry["model"] = model
         agy_entry["apiMode"] = api_mode
         agy_providers[provider] = agy_entry
@@ -993,7 +1191,7 @@ elif cmd == "edit":
             del agy_data["providers"][provider]
             save_agy_settings(agy_data)
 
-    print(f"OK_EDIT:{mask_key(key)}:{target}:{api_mode}:{model}:{base_url}")
+    print(f"OK_EDIT:{mask_key(key) or 'NO_KEY'}:{target}:{api_mode}:{model}:{base_url}")
 
 elif cmd == "target":
     # Usage: target <provider> <opencode|agy|all>
@@ -1171,8 +1369,11 @@ elif cmd == "test":
     def test_provider(pid):
         details = get_provider_details(pid, auth_data, config_data, agy_data)
         key = details["key"]
-        if not key:
-            return "SKIPPED: Belum ada API key terpasang"
+        base_url = normalize_base_url(details["base_url"])
+        has_cfg = is_provider_configured(pid, auth_data, config_data, agy_data)
+
+        if not key and not has_cfg:
+            return "SKIPPED: Belum ada konfigurasi/API key terpasang"
 
         if is_provider_disabled(pid, config_data, auth_data, agy_data, target=details["target"]):
             return "DISABLED: Provider dinonaktifkan (Gunakan 'enable' untuk mengaktifkan)"
@@ -1181,10 +1382,14 @@ elif cmd == "test":
         test_url = info.get("test_url") if info else None
         headers = dict(info.get("test_headers", {})) if info else {}
 
-        # If custom base_url exists for OpenAI-compatible
-        if not test_url and details["base_url"]:
-            test_url = details["base_url"].rstrip("/") + "/models"
-            headers["Authorization"] = "Bearer {key}"
+        if test_url and not key:
+            return "SKIPPED: Provider bawaan memerlukan API key"
+
+        # Custom OpenAI-compatible endpoint (supports both keyed & keyless)
+        if not test_url and base_url:
+            test_url = base_url.rstrip("/") + "/models"
+            if key:
+                headers["Authorization"] = "Bearer {key}"
         elif not test_url:
             return "UNSUPPORTED: Pengujian otomatis belum tersedia untuk provider ini"
 
@@ -1195,13 +1400,19 @@ elif cmd == "test":
         try:
             req = urllib.request.Request(url, headers=final_headers)
             ctx = ssl.create_default_context()
-            with urllib.request.urlopen(req, timeout=7, context=ctx) as resp:
+            with urllib.request.urlopen(req, timeout=10, context=ctx) as resp:
                 if resp.status in (200, 204):
-                    return "SUCCESS: 200 OK (Koneksi & API Key Valid)"
+                    if key:
+                        return "SUCCESS: 200 OK (Koneksi & API Key Valid)"
+                    return "SUCCESS: 200 OK (Koneksi Valid - Tanpa API Key)"
                 return f"RESPONSE: {resp.status}"
         except urllib.error.HTTPError as e:
             if e.code in (401, 403):
-                return f"FAILED: {e.code} Unauthorized (API Key salah / tidak valid)"
+                if key:
+                    return f"FAILED: {e.code} Unauthorized (API Key salah / tidak valid)"
+                return f"FAILED: {e.code} Unauthorized (Endpoint ini memerlukan API Key)"
+            if e.code in (404, 405):
+                return f"HTTP_ERR: {e.code} (/models tidak tersedia, cek endpoint chat/completions)"
             return f"HTTP_ERR: {e.code} ({e.reason})"
         except urllib.error.URLError as e:
             return f"NET_ERR: {e.reason}"
@@ -1209,7 +1420,16 @@ elif cmd == "test":
             return f"ERR: {e}"
 
     if target == "all":
-        for pid in KNOWN_PROVIDERS:
+        all_pids = list(KNOWN_PROVIDERS.keys())
+        custom_sources = (
+            set(auth_data.keys()) |
+            set(config_data.get("provider", {}).keys() if isinstance(config_data.get("provider"), dict) else []) |
+            set(agy_data.get("providers", {}).keys() if isinstance(agy_data.get("providers"), dict) else [])
+        )
+        for p in sorted(custom_sources):
+            if p not in all_pids:
+                all_pids.append(p)
+        for pid in all_pids:
             res = test_provider(pid)
             if not res.startswith("SKIPPED"):
                 print(f"{pid}:{res}")
@@ -1320,7 +1540,7 @@ edit_provider_menu() {
         echo -e "  • Base URL        : ${YELLOW}${cur_base:-(default bawaan)}${RESET}"
         echo -e "  • Default Model   : ${GREEN}${cur_model:-(default bawaan)}${RESET}"
         echo -e "  • API Mode        : ${MAGENTA}${cur_mode_name:-Automatic} (${cur_mode:-auto})${RESET}"
-        echo -e "  • Masked API Key  : ${GREEN}${cur_key:-(belum ada)}${RESET}"
+        echo -e "  • API Key         : ${GREEN}${cur_key:-(belum ada)}${RESET}"
         echo -e "${BOLD}${CYAN}======================================================================${RESET}"
         echo ""
         echo -e "${BOLD}Pilih Bagian yang Ingin Diubah:${RESET}"
@@ -1377,8 +1597,10 @@ edit_provider_menu() {
                     read -r -p "Jadikan '$new_mod' sebagai model aktif saat ini? (Y/n): " set_act
                     if [[ ! "$set_act" =~ ^[Nn]$ ]]; then
                         if [ "$cur_target" = "opencode" ] || [ "$cur_target" = "all" ]; then
-                            run_python_helper "model" "$new_mod" >/dev/null 2>&1 || true
-                            log_ok "Model aktif OpenCode diperbarui!"
+                            local oc_full_mod="$new_mod"
+                            [[ "$oc_full_mod" != */* ]] && oc_full_mod="${p_id}/${oc_full_mod}"
+                            run_python_helper "model" "$oc_full_mod" >/dev/null 2>&1 || true
+                            log_ok "Model aktif OpenCode diperbarui ke '$oc_full_mod'!"
                         fi
                         if [ "$cur_target" = "agy" ]; then
                             run_python_helper "model-agy" "$new_mod" >/dev/null 2>&1 || true
@@ -1412,10 +1634,14 @@ edit_provider_menu() {
             5)
                 echo ""
                 echo -e "Masukkan API Key baru untuk ${BOLD}${CYAN}$p_id${RESET}:"
-                echo -e "${DIM}(Input disembunyikan untuk privasi. Tekan Enter jika batal)${RESET}"
+                echo -e "${DIM}(Input disembunyikan. Enter = batal | '-' = hapus key / mode Tanpa Key)${RESET}"
                 read -r -s new_key
                 echo ""
-                if [ -n "$new_key" ]; then
+                if [ "$new_key" = "-" ] || [ "$new_key" = "none" ] || [ "$new_key" = "NONE" ]; then
+                    run_python_helper "edit" "$p_id" "__KEEP__" "__KEEP__" "__KEEP__" "__KEEP__" "__NONE__" >/dev/null
+                    log_ok "API Key '$p_id' dihapus (mode Tanpa Key aktif)."
+                    sleep 1
+                elif [ -n "$new_key" ]; then
                     run_python_helper "edit" "$p_id" "__KEEP__" "__KEEP__" "__KEEP__" "__KEEP__" "$new_key" >/dev/null
                     log_ok "API Key untuk '$p_id' berhasil diperbarui!"
                     sleep 1
@@ -1449,10 +1675,14 @@ edit_provider_menu() {
                     4) all_mode="responses_compat" ;;
                 esac
 
-                echo -e "Ganti API Key? [Enter untuk tetap, ketik key jika ingin ganti]:"
+                echo -e "API Key: [Enter = tetap | '-' = hapus/Tanpa Key | ketik key baru]:"
                 read -r -s all_key
                 echo ""
-                [ -z "$all_key" ] && all_key="__KEEP__"
+                if [ -z "$all_key" ]; then
+                    all_key="__KEEP__"
+                elif [ "$all_key" = "-" ] || [ "$all_key" = "none" ] || [ "$all_key" = "NONE" ]; then
+                    all_key="__NONE__"
+                fi
 
                 res=$(run_python_helper "edit" "$p_id" "$all_target" "$all_base" "$all_model" "$all_mode" "$all_key")
                 log_ok "Seluruh konfigurasi '$p_id' berhasil diperbarui!"
@@ -1518,6 +1748,126 @@ edit_provider_menu() {
     done
 }
 
+import_provider_from_curl() {
+    local default_target="${1:-opencode}"
+    local raw_curl=""
+    if [ ! -t 0 ]; then
+        raw_curl=$(cat)
+    else
+        echo ""
+        echo -e "${BOLD}${CYAN}Paste perintah cURL di bawah ini:${RESET}"
+        echo -e "${DIM}(Mendukung 1 baris atau multi-baris. Tekan Enter pada baris kosong untuk proses)${RESET}"
+        local line
+        while IFS= read -r line; do
+            if [ -z "$line" ] && [ -n "$raw_curl" ]; then
+                break
+            fi
+            raw_curl+="${line}"$'\n'
+        done
+    fi
+
+    local parsed
+    if ! parsed=$(run_python_helper "parse-curl" "$raw_curl"); then
+        log_err "${parsed#ERROR:}"
+        [ -t 0 ] && read -r -p "Tekan ENTER untuk kembali..." _
+        return 1
+    fi
+
+    local p_sug p_url p_mod p_mode p_has_key p_key_mask p_key
+    p_sug=$(echo "$parsed" | grep "^PROVIDER_ID:" | cut -d':' -f2-)
+    p_url=$(echo "$parsed" | grep "^BASE_URL:" | cut -d':' -f2-)
+    p_mod=$(echo "$parsed" | grep "^MODEL:" | cut -d':' -f2-)
+    p_mode=$(echo "$parsed" | grep "^API_MODE:" | cut -d':' -f2-)
+    p_has_key=$(echo "$parsed" | grep "^HAS_KEY:" | cut -d':' -f2-)
+    p_key_mask=$(echo "$parsed" | grep "^API_KEY_MASKED:" | cut -d':' -f2-)
+    p_key=$(echo "$parsed" | grep "^API_KEY:" | cut -d':' -f2-)
+
+    echo ""
+    echo -e "${BOLD}${GREEN}Hasil Parsing cURL:${RESET}"
+    echo -e "  • Base URL : ${YELLOW}${p_url}${RESET}"
+    echo -e "  • Model    : ${GREEN}${p_mod:-(tidak terdeteksi)}${RESET}"
+    echo -e "  • API Mode : ${MAGENTA}${p_mode}${RESET}"
+    echo -e "  • API Key  : ${CYAN}${p_key_mask}${RESET}"
+
+    if [ ! -t 0 ]; then
+        local save_res
+        save_res=$(run_python_helper "set" "$p_sug" "$p_key" "$default_target" "$p_url" "$p_mod" "$p_mode")
+        if [[ "$save_res" == OK:* ]]; then
+            log_ok "Provider '$p_sug' berhasil diimpor [Target: $default_target, Key: $p_key_mask]"
+            return 0
+        fi
+        log_err "Gagal menyimpan provider: $save_res"
+        return 1
+    fi
+
+    echo ""
+    local final_pid final_name final_url final_mod final_mode final_key final_target
+    read -r -p "ID Provider [Enter = '$p_sug']: " final_pid
+    [ -z "$final_pid" ] && final_pid="$p_sug"
+    final_pid=$(echo "$final_pid" | tr '[:upper:]' '[:lower:]' | tr -cd '[:alnum:]_-')
+    [ -z "$final_pid" ] && final_pid="custom"
+
+    read -r -p "Nama Tampilan [Enter = '${final_pid^}']: " final_name
+
+    read -r -p "Base URL [Enter = '$p_url']: " final_url
+    [ -z "$final_url" ] && final_url="$p_url"
+
+    read -r -p "Model ID [Enter = '${p_mod:-default}']: " final_mod
+    [ -z "$final_mod" ] && final_mod="$p_mod"
+
+    final_mode="$p_mode"
+    if [ "$final_mode" = "auto" ]; then
+        final_mode="chat_completions"
+    fi
+
+    final_key="$p_key"
+    if [ "$p_has_key" != "1" ]; then
+        echo -e "${DIM}Tidak ada API Key di cURL (akan disimpan sebagai mode Tanpa Key).${RESET}"
+        read -r -s -p "Isi API Key jika perlu [Enter = Tanpa Key]: " extra_key
+        echo ""
+        [ -n "$extra_key" ] && final_key="$extra_key"
+    fi
+
+    echo -e "${BOLD}Target Penerapan:${RESET}  [1] Tool ini ($default_target)  [2] Universal (OpenCode & AGY)"
+    read -r -p "Pilih target [1-2, default 1]: " curl_tgt_pick
+    final_target="$default_target"
+    [ "$curl_tgt_pick" = "2" ] && final_target="all"
+
+    local save_res
+    save_res=$(run_python_helper "set" "$final_pid" "${final_key:-__NONE__}" "$final_target" "$final_url" "$final_mod" "$final_mode" "$final_name")
+    if [[ "$save_res" == OK:* ]]; then
+        local saved_k
+        saved_k=$(echo "$save_res" | cut -d':' -f2)
+        [ "$saved_k" = "NO_KEY" ] && saved_k="Tanpa Key"
+        log_ok "Provider '$final_pid' berhasil disimpan ($saved_k) [Target: $final_target, Mode: $final_mode]"
+
+        if [ -n "$final_mod" ]; then
+            local oc_def_mod="$final_mod"
+            [[ "$oc_def_mod" != */* ]] && oc_def_mod="${final_pid}/${final_mod}"
+            read -r -p "Jadikan '$oc_def_mod' sebagai Default Model aktif? (Y/n): " set_m
+            if [[ ! "$set_m" =~ ^[Nn]$ ]]; then
+                if [ "$final_target" = "opencode" ] || [ "$final_target" = "all" ]; then
+                    run_python_helper "model" "$oc_def_mod" >/dev/null
+                    log_ok "Default model OpenCode diatur ke '$oc_def_mod'"
+                fi
+                if [ "$final_target" = "agy" ]; then
+                    run_python_helper "model-agy" "$final_mod" >/dev/null 2>&1 || true
+                fi
+            fi
+        fi
+
+        read -r -p "Uji koneksi sekarang? (Y/n): " t_now
+        if [[ ! "$t_now" =~ ^[Nn]$ ]]; then
+            echo -e "${CYAN}Menguji koneksi ke $final_pid...${RESET}"
+            run_python_helper "test" "$final_pid"
+        fi
+    else
+        log_err "Gagal menyimpan provider: $save_res"
+    fi
+    echo ""
+    read -r -p "Tekan ENTER untuk lanjut..." _
+}
+
 manage_tool_providers_menu() {
     local tool="$1"
     local tool_title
@@ -1536,14 +1886,13 @@ manage_tool_providers_menu() {
             tool_loc="~/.gemini/antigravity-cli/settings.json"
         fi
 
-        echo -e "${BOLD}${CYAN}========================================================================================${RESET}"
-        echo -e "${BOLD}         🎛️  MANAJEMEN PROVIDER & KONEKSI: ${tool_title}         ${RESET}"
-        echo -e "${BOLD}${CYAN}========================================================================================${RESET}"
-        echo -e "  🎯 Default Model Aktif : ${GREEN}${tool_model:-Belum diatur}${RESET}"
-        echo -e "  📁 Berkas Konfigurasi  : ${YELLOW}${tool_loc}${RESET}"
-        echo -e "${BOLD}${CYAN}----------------------------------------------------------------------------------------${RESET}"
-        echo -e "${BOLD}Daftar Provider yang Terhubung ke ${tool_title}:${RESET}"
-        echo ""
+        echo -e "${BOLD}${CYAN}========================================================================${RESET}"
+        echo -e "${BOLD}  MANAJEMEN PROVIDER: ${tool_title}${RESET}"
+        echo -e "${BOLD}${CYAN}========================================================================${RESET}"
+        echo -e "  Default Model : ${GREEN}${tool_model:-Belum diatur}${RESET}"
+        echo -e "  Konfigurasi   : ${YELLOW}${tool_loc}${RESET}"
+        echo -e "${BOLD}${CYAN}------------------------------------------------------------------------${RESET}"
+        echo -e "${BOLD}Provider Terhubung:${RESET}"
 
         local raw_list
         raw_list=$(run_python_helper "tool-list" "$tool")
@@ -1555,11 +1904,10 @@ manage_tool_providers_menu() {
         local count=0
 
         if [ -z "$raw_list" ]; then
-            echo -e "  ${YELLOW}(Belum ada provider yang terhubung ke ${tool_title})${RESET}"
-            echo -e "  ${DIM}Gunakan pilihan [1] di bawah untuk menambahkan API Key provider baru ke ${tool_title}.${RESET}"
+            echo -e "  ${YELLOW}(Belum ada provider terhubung)${RESET}"
+            echo -e "  ${DIM}Pilih [1] untuk menambah provider (mendukung Tanpa Key & Import cURL).${RESET}"
         else
-            printf "  ${BOLD}%-4s %-12s %-18s %-14s %-14s %-18s %s${RESET}\n" "NO" "PROVIDER" "NAMA" "STATUS" "API MODE" "KEY (MASKED)" "MODEL"
-            echo "  --------------------------------------------------------------------------------------------"
+            echo ""
             while IFS='|' read -r p_id p_name p_stat p_tgt p_mode p_key p_mod p_url; do
                 [ -z "$p_id" ] && continue
                 count=$((count + 1))
@@ -1567,37 +1915,43 @@ manage_tool_providers_menu() {
                 prov_name_map[$count]="$p_name"
                 prov_stat_map[$count]="$p_stat"
                 prov_tgt_map[$count]="$p_tgt"
-                local st_colored
+                local st_colored mode_short
                 if [ "$p_stat" = "AKTIF" ]; then
-                    st_colored="${GREEN}[ AKTIF ]   ${RESET}"
+                    st_colored="${GREEN}[AKTIF]   ${RESET}"
                 else
-                    st_colored="${RED}[ NONAKTIF ]${RESET}"
+                    st_colored="${RED}[NONAKTIF]${RESET}"
                 fi
-                printf "  ${CYAN}%-4s${RESET} %-12s %-18s %b %-14s %-18s %s\n" \
-                    "$count)" "$p_id" "${p_name:0:17}" "$st_colored" "${p_mode:0:13}" "$p_key" "$p_mod"
+                case "$p_mode" in
+                    "Chat Completions") mode_short="Chat Comp." ;;
+                    "Responses (Compat)") mode_short="Resp(Comp)" ;;
+                    "Automatic") mode_short="Auto" ;;
+                    *) mode_short="${p_mode:0:10}" ;;
+                esac
+                printf "  ${CYAN}%d)${RESET} %-12s %b %-10s %-18s ${DIM}(%s)${RESET}\n" \
+                    "$count" "${p_id:0:12}" "$st_colored" "$mode_short" "${p_key:0:18}" "${p_name:0:18}"
+                echo -e "     ${DIM}Model: ${p_mod}  |  URL: ${p_url}${RESET}"
             done <<< "$raw_list"
         fi
 
         echo ""
-        echo -e "${BOLD}${CYAN}----------------------------------------------------------------------------------------${RESET}"
-        echo -e "${BOLD}Pilihan Aksi untuk ${tool_title}:${RESET}"
-        echo -e "  ${GREEN}1)${RESET} ➕ ${BOLD}Tambah Provider Baru ke ${tool_title}${RESET} (Add Provider)"
-        echo -e "  ${RED}2)${RESET} 🗑️  ${BOLD}Hapus Provider dari ${tool_title}${RESET} (Apus Provider)"
-        echo -e "  ${CYAN}3)${RESET} ⚡ Aktifkan / Nonaktifkan Provider (Enable / Disable)"
-        echo -e "  ${MAGENTA}4)${RESET} 🎯 Ubah Default Model untuk ${tool_title}"
-        echo -e "  ${YELLOW}5)${RESET} ✏️  Edit Detail Parameter Provider (Base URL, Key, Mode)"
-        echo -e "  ${GREEN}6)${RESET} 🔍 Uji Koneksi Provider di ${tool_title}"
-        echo -e "  ${YELLOW}0)${RESET} ↩️  Kembali"
+        echo -e "${BOLD}${CYAN}------------------------------------------------------------------------${RESET}"
+        echo -e "${BOLD}Aksi:${RESET}"
+        echo -e "  ${GREEN}1)${RESET} Tambah Provider Baru (bisa Tanpa Key / Import cURL)"
+        echo -e "  ${RED}2)${RESET} Hapus Provider"
+        echo -e "  ${CYAN}3)${RESET} Aktifkan / Nonaktifkan Provider"
+        echo -e "  ${MAGENTA}4)${RESET} Ubah Default Model"
+        echo -e "  ${YELLOW}5)${RESET} Edit Detail Provider (URL, Model, Key, Mode)"
+        echo -e "  ${GREEN}6)${RESET} Uji Koneksi Provider"
+        echo -e "  ${YELLOW}0)${RESET} Kembali"
         echo ""
-        read -r -p "Pilihan Anda [0-6]: " act_choice
+        read -r -p "Pilihan [0-6]: " act_choice
 
         case "$act_choice" in
             1)
                 echo ""
-                echo -e "${BOLD}${GREEN}======================================================================${RESET}"
-                echo -e "${BOLD}         ➕ Tambah Provider Baru ke ${tool_title}                      ${RESET}"
-                echo -e "${BOLD}${GREEN}======================================================================${RESET}"
-                echo -e "Pilih Provider yang ingin dikoneksikan ke ${tool_title}:"
+                echo -e "${BOLD}${GREEN}========================================================================${RESET}"
+                echo -e "${BOLD}  Tambah Provider ke ${tool_title}${RESET}"
+                echo -e "${BOLD}${GREEN}========================================================================${RESET}"
                 echo -e "  ${GREEN}1)${RESET} Google Gemini     (google)"
                 echo -e "  ${GREEN}2)${RESET} Anthropic Claude  (anthropic)"
                 echo -e "  ${GREEN}3)${RESET} OpenAI            (openai)"
@@ -1607,12 +1961,19 @@ manage_tool_providers_menu() {
                 echo -e "  ${GREEN}7)${RESET} Mistral AI        (mistral)"
                 echo -e "  ${GREEN}8)${RESET} xAI / Grok        (xai)"
                 echo -e "  ${CYAN}9)${RESET} NaraRouter        (bynara)"
-                echo -e "  ${CYAN}10)${RESET} Provider Kustom Lainnya"
+                echo -e "  ${CYAN}10)${RESET} Provider Kustom  (OpenAI-compatible, API Key opsional)"
+                echo -e "  ${MAGENTA}11)${RESET} Import dari perintah cURL (otomatis deteksi URL/Model/Key)"
                 echo -e "  ${YELLOW}0)${RESET} Batal"
                 echo ""
-                read -r -p "Pilih provider [0-10]: " add_p_choice
+                read -r -p "Pilih provider [0-11]: " add_p_choice
+
+                if [ "$add_p_choice" = "11" ]; then
+                    import_provider_from_curl "$tool"
+                    continue
+                fi
 
                 new_pid=""
+                is_custom_p=0
                 case "$add_p_choice" in
                     1) new_pid="google" ;;
                     2) new_pid="anthropic" ;;
@@ -1624,46 +1985,88 @@ manage_tool_providers_menu() {
                     8) new_pid="xai" ;;
                     9) new_pid="bynara" ;;
                     10)
-                        read -r -p "Masukkan ID provider (contoh: together, ollama, cohere): " new_pid
+                        is_custom_p=1
+                        read -r -p "Masukkan ID provider (contoh: ovh, ollama, vllm): " new_pid
                         new_pid=$(echo "$new_pid" | tr '[:upper:]' '[:lower:]' | tr -cd '[:alnum:]_-')
                         ;;
                     *) new_pid="" ;;
                 esac
 
                 if [ -n "$new_pid" ]; then
+                    local in_name="" in_base="" in_mod="" in_mode="auto" in_key=""
+                    if [ "$is_custom_p" -eq 1 ]; then
+                        read -r -p "Nama tampilan [Enter = '${new_pid^}']: " in_name
+                        read -r -p "Base URL (contoh: https://oai.endpoints.kepler.ai.cloud.ovh.net/v1): " in_base
+                        if [ -z "$in_base" ]; then
+                            log_warn "Base URL wajib diisi untuk provider kustom."
+                            sleep 1
+                            continue
+                        fi
+                        read -r -p "Model ID (contoh: Qwen3.8-27B): " in_mod
+                        echo -e "API Mode: [1] Auto  [2] Chat Completions  [3] Responses  [4] Responses (Compat)"
+                        read -r -p "Pilih API mode [1-4, default 2]: " in_m_pick
+                        case "$in_m_pick" in
+                            1) in_mode="auto" ;;
+                            3) in_mode="responses" ;;
+                            4) in_mode="responses_compat" ;;
+                            *) in_mode="chat_completions" ;;
+                        esac
+                    fi
+
                     cur_key=$(run_python_helper "get" "$new_pid")
                     echo ""
                     echo -e "Masukkan API Key untuk ${BOLD}${CYAN}$new_pid${RESET}:"
-                    if [ -n "$cur_key" ]; then
+                    if [ "$is_custom_p" -eq 1 ]; then
+                        echo -e "${DIM}(Opsional: tekan Enter jika provider tidak memerlukan API Key / Tanpa Key)${RESET}"
+                    elif [ -n "$cur_key" ]; then
                         echo -e "Key tersimpan saat ini: ${GREEN}$cur_key${RESET}"
-                        echo -e "${DIM}(Tekan Enter langsung jika ingin menggunakan key ini, atau ketik key baru)${RESET}"
+                        echo -e "${DIM}(Enter = pakai key saat ini, atau ketik key baru)${RESET}"
                     else
-                        echo -e "${DIM}(Input disembunyikan untuk privasi. Tekan Enter jika selesai)${RESET}"
+                        echo -e "${DIM}(Input disembunyikan. Tekan Enter jika selesai)${RESET}"
                     fi
                     read -r -s in_key
                     echo ""
-                    if [ -z "$in_key" ] && [ -n "$cur_key" ]; then
-                        in_key=$(python3 -c "import json, os; p=os.path.expanduser('~/.local/share/opencode/auth.json'); d=json.load(open(p)) if os.path.exists(p) else {}; print(d.get('$new_pid', {}).get('key', ''))")
+                    if [ -z "$in_key" ] && [ -n "$cur_key" ] && [ "$is_custom_p" -eq 0 ]; then
+                        in_key=$(run_python_helper "get-raw" "$new_pid")
                     fi
 
-                    if [ -z "$in_key" ]; then
+                    if [ -z "$in_key" ] && [ "$is_custom_p" -eq 0 ]; then
                         log_warn "Penambahan dibatalkan (API key kosong)."
                         sleep 1
                         continue
                     fi
 
                     echo ""
-                    echo -e "${BOLD}Target Penerapan Provider:${RESET}"
-                    echo -e "  ${GREEN}1)${RESET} ${tool_title} saja (Hanya aktif di tool ini)"
-                    echo -e "  ${CYAN}2)${RESET} Keduanya / Universal (OpenCode & Antigravity agy)"
+                    echo -e "${BOLD}Target Penerapan:${RESET}"
+                    echo -e "  ${GREEN}1)${RESET} ${tool_title} saja"
+                    echo -e "  ${CYAN}2)${RESET} Universal (OpenCode & Antigravity agy)"
                     read -r -p "Pilih target [1-2, default 1]: " in_tgt_pick
                     target_to_save="$tool"
                     [ "$in_tgt_pick" = "2" ] && target_to_save="all"
 
-                    res=$(run_python_helper "set" "$new_pid" "$in_key" "$target_to_save")
+                    res=$(run_python_helper "set" "$new_pid" "${in_key:-__NONE__}" "$target_to_save" "$in_base" "$in_mod" "$in_mode" "$in_name")
                     if [[ "$res" == OK:* ]]; then
-                        log_ok "Provider '$new_pid' berhasil ditambahkan ke ${tool_title}!"
-                        read -r -p "Uji koneksi API key sekarang? (y/N): " t_now
+                        local saved_k
+                        saved_k=$(echo "$res" | cut -d':' -f2)
+                        [ "$saved_k" = "NO_KEY" ] && saved_k="Tanpa Key"
+                        log_ok "Provider '$new_pid' berhasil ditambahkan ($saved_k)!"
+
+                        if [ "$is_custom_p" -eq 1 ] && [ -n "$in_mod" ]; then
+                            local oc_def_mod="$in_mod"
+                            [[ "$oc_def_mod" != */* ]] && oc_def_mod="${new_pid}/${in_mod}"
+                            read -r -p "Jadikan '$oc_def_mod' sebagai Default Model aktif? (Y/n): " set_def_c
+                            if [[ ! "$set_def_c" =~ ^[Nn]$ ]]; then
+                                if [ "$target_to_save" = "opencode" ] || [ "$target_to_save" = "all" ]; then
+                                    run_python_helper "model" "$oc_def_mod" >/dev/null
+                                    log_ok "Default model OpenCode diatur ke '$oc_def_mod'"
+                                fi
+                                if [ "$target_to_save" = "agy" ]; then
+                                    run_python_helper "model-agy" "$in_mod" >/dev/null 2>&1 || true
+                                fi
+                            fi
+                        fi
+
+                        read -r -p "Uji koneksi sekarang? (y/N): " t_now
                         if [[ "$t_now" =~ ^[Yy]$ ]]; then
                             echo -e "${CYAN}Menguji koneksi ke $new_pid...${RESET}"
                             run_python_helper "test" "$new_pid"
@@ -1672,7 +2075,7 @@ manage_tool_providers_menu() {
                     else
                         log_err "Gagal menambahkan provider: $res"
                     fi
-                    sleep 1
+                    read -r -p "Tekan ENTER untuk lanjut..." _
                 fi
                 ;;
 
@@ -2138,17 +2541,12 @@ wizard_menu() {
                     read -r -s adv_key
                     echo ""
                     if [ -z "$adv_key" ]; then
-                        if [ -n "$cur_key" ]; then
-                            # Keep existing key by reading info
-                            adv_info=$(run_python_helper "info" "$adv_prov")
-                            adv_key=$(python3 -c "import json, os; p=os.path.expanduser('~/.local/share/opencode/auth.json'); d=json.load(open(p)) if os.path.exists(p) else {}; print(d.get('$adv_prov', {}).get('key', ''))")
+                        if [ -n "$cur_key" ] && [ "$cur_key" != "Tanpa Key" ]; then
+                            adv_key=$(run_python_helper "get-raw" "$adv_prov")
+                        else
+                            log_info "Kosong — provider '$adv_prov' akan disimpan dalam mode Tanpa Key (Keyless)."
+                            adv_key="__NONE__"
                         fi
-                    fi
-
-                    if [ -z "$adv_key" ]; then
-                        log_err "API Key diperlukan untuk mengonfigurasi provider."
-                        read -r -p "Tekan ENTER untuk kembali..." _
-                        continue
                     fi
 
                     # 3. Base URL
@@ -2199,12 +2597,12 @@ wizard_menu() {
                     echo -e "    ${GREEN}3. Responses${RESET}           Use /responses for providers that support the Responses API"
                     echo -e "    ${GREEN}4. Responses (Compat)${RESET}  Use /responses with legacy text chunks for strict gateways"
                     echo ""
-                    read -r -p "Pilihan mode [1-4, default 1]: " adv_m_choice
+                    read -r -p "Pilihan mode [1-4, default 2]: " adv_m_choice
                     case "$adv_m_choice" in
-                        2) adv_mode="chat_completions" ;;
+                        1) adv_mode="auto" ;;
                         3) adv_mode="responses" ;;
                         4) adv_mode="responses_compat" ;;
-                        *) adv_mode="auto" ;;
+                        *) adv_mode="chat_completions" ;;
                     esac
 
                     # Simpan seluruh parameter
@@ -2213,6 +2611,7 @@ wizard_menu() {
                     res=$(run_python_helper "set" "$adv_prov" "$adv_key" "$adv_target" "$adv_base" "$adv_model" "$adv_mode")
                     if [[ "$res" == OK:* ]]; then
                         masked=$(echo "$res" | cut -d':' -f2)
+                        [ "$masked" = "NO_KEY" ] && masked="Tanpa Key"
                         log_ok "Konfigurasi provider '$adv_prov' berhasil disimpan!"
                         echo -e "  • Target    : ${CYAN}$adv_target${RESET}"
                         echo -e "  • Base URL  : ${YELLOW}$adv_base${RESET}"
@@ -2222,11 +2621,13 @@ wizard_menu() {
 
                         # Tawaran jadikan default model
                         echo ""
-                        read -r -p "Jadikan model '$adv_model' sebagai Default Model aktif saat ini? (Y/n): " set_def
+                        local oc_adv_mod="$adv_model"
+                        [[ "$oc_adv_mod" != */* ]] && oc_adv_mod="${adv_prov}/${adv_model}"
+                        read -r -p "Jadikan model '$oc_adv_mod' sebagai Default Model aktif saat ini? (Y/n): " set_def
                         if [[ ! "$set_def" =~ ^[Nn]$ ]]; then
                             if [ "$adv_target" = "opencode" ] || [ "$adv_target" = "all" ]; then
-                                run_python_helper "model" "$adv_model" >/dev/null
-                                log_ok "Model default OpenCode diatur ke '$adv_model'"
+                                run_python_helper "model" "$oc_adv_mod" >/dev/null
+                                log_ok "Model default OpenCode diatur ke '$oc_adv_mod'"
                             fi
                             if [ "$adv_target" = "agy" ]; then
                                 run_python_helper "model-agy" "$adv_model" >/dev/null
@@ -2661,24 +3062,26 @@ case "$1" in
         fi
         ;;
     set)
-        # Usage: config.sh set <provider> <key> [target] [baseURL] [model] [apiMode]
-        if [ -n "$3" ]; then
+        # Usage: config.sh set <provider> <key|__NONE__|""> [target] [baseURL] [model] [apiMode] [name]
+        if [ "$#" -ge 3 ]; then
             key="$3"
         else
-            echo -e "Masukkan API Key untuk ${BOLD}${CYAN}$2${RESET}:"
+            echo -e "Masukkan API Key untuk ${BOLD}${CYAN}$2${RESET} (Enter = Tanpa Key):"
             read -r -s key
             echo ""
         fi
         target="${4:-all}"
         base_url="${5:-}"
         model="${6:-}"
-        api_mode="${7:-auto}"
+        api_mode="${7:-}"
+        prov_name="${8:-}"
 
-        res=$(run_python_helper "set" "$2" "$key" "$target" "$base_url" "$model" "$api_mode")
+        res=$(run_python_helper "set" "$2" "${key:-__NONE__}" "$target" "$base_url" "$model" "$api_mode" "$prov_name")
         if [[ "$res" == OK:* ]]; then
             masked=$(echo "$res" | cut -d':' -f2)
+            [ "$masked" = "NO_KEY" ] && masked="Tanpa Key"
             tgt=$(echo "$res" | cut -d':' -f3)
-            log_ok "API Key untuk '$2' disimpan ($masked) [Target: $tgt]"
+            log_ok "Provider '$2' disimpan ($masked) [Target: $tgt]"
         else
             log_err "Gagal: $res"
             exit 1
@@ -2686,18 +3089,23 @@ case "$1" in
         ;;
     set-advanced)
         # Direct CLI helper for advanced provider setup
-        if [ -z "$2" ] || [ -z "$3" ]; then
-            log_err "Penggunaan: config.sh set-advanced <provider> <key> [target] [baseURL] [model] [apiMode]"
+        if [ "$#" -lt 3 ]; then
+            log_err "Penggunaan: config.sh set-advanced <provider> <key|__NONE__> [target] [baseURL] [model] [apiMode] [name]"
             exit 1
         fi
-        res=$(run_python_helper "set" "$2" "$3" "${4:-all}" "${5:-}" "${6:-}" "${7:-auto}")
+        res=$(run_python_helper "set" "$2" "${3:-__NONE__}" "${4:-all}" "${5:-}" "${6:-}" "${7:-}" "${8:-}")
         if [[ "$res" == OK:* ]]; then
             masked=$(echo "$res" | cut -d':' -f2)
+            [ "$masked" = "NO_KEY" ] && masked="Tanpa Key"
             log_ok "Konfigurasi advanced provider '$2' disimpan ($masked)"
         else
             log_err "Gagal: $res"
             exit 1
         fi
+        ;;
+    import-curl)
+        # Usage: config.sh import-curl [opencode|agy|all]  (reads curl command from stdin or interactive prompt)
+        import_provider_from_curl "${2:-opencode}"
         ;;
     target|set-target)
         # Usage: config.sh target <provider> <opencode|agy|all>
@@ -2821,8 +3229,10 @@ case "$1" in
         echo "  bash config.sh list                Tampilkan status provider, target & API Key"
         echo "  bash config.sh manual              Panduan & lokasi berkas untuk setting manual"
         echo "  bash config.sh info <provider>     Tampilkan detail lengkap endpoint & mode provider"
-        echo "  bash config.sh set <provider> <key> [target] [baseURL] [model] [apiMode]"
-        echo "                                     Simpan API key dan konfigurasi lanjutan"
+        echo "  bash config.sh set <provider> <key|__NONE__> [target] [baseURL] [model] [apiMode] [name]"
+        echo "                                     Simpan provider (key kosong / __NONE__ = Tanpa Key)"
+        echo "  bash config.sh import-curl [opencode|agy|all]"
+        echo "                                     Import provider otomatis dari perintah cURL"
         echo "  bash config.sh target <provider> <opencode|agy|all>"
         echo "                                     Terapkan provider ke OpenCode aja, AGY aja, atau keduanya"
         echo "  bash config.sh edit <provider> [target] [baseURL] [model] [apiMode] [key]"

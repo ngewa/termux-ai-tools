@@ -120,6 +120,13 @@ PRESETS = {
         "command": NPX_BIN,
         "args": ["-y", "@modelcontextprotocol/server-puppeteer"],
         "env": {}
+    },
+    "obscura": {
+        "name": "Obscura Headless Browser",
+        "desc": "Native ARM64 Headless Browser & Web Scraper (obscura mcp)",
+        "command": shutil.which("obscura") or "/data/data/com.termux/files/usr/bin/obscura",
+        "args": ["mcp"],
+        "env": {}
     }
 }
 
@@ -131,7 +138,8 @@ KNOWN_MCP_DESCS = {
     "filesystem": "Secure Filesystem Access & File Operations",
     "memory": "Persistent Knowledge Graph Memory across Sessions",
     "github": "GitHub Repository, Issues & Pull Requests Integration",
-    "puppeteer": "Headless Browser Automation & Web Scraping"
+    "puppeteer": "Headless Browser Automation & Web Scraping",
+    "obscura": "Native ARM64 Headless Browser & Web Scraper (obscura mcp)"
 }
 
 KNOWN_PLUGIN_DESCS = {
@@ -759,6 +767,7 @@ interactive_menu() {
         echo -e "  ${GREEN}5)${RESET}  🧠 Pasang MCP: Memory Knowledge Graph"
         echo -e "  ${GREEN}6)${RESET}  🐙 Pasang MCP: GitHub API Integration"
         echo -e "  ${GREEN}7)${RESET}  📊 Pasang MCP: Code Review Graph (CRG)"
+        echo -e "  ${GREEN}17)${RESET} 🕸️  Pasang MCP: Obscura Headless Browser (Native ARM64)"
         echo -e "  ${GREEN}8)${RESET}  ➕ Pasang Custom MCP Server (Bebas: Command / NPX / Python)"
         echo ""
         echo -e "  ${DIM}--- PASANG OPENCODE PLUGINS ---${RESET}"
@@ -776,7 +785,7 @@ interactive_menu() {
         echo -e "  ${CYAN}13)${RESET} 🧠 Kelola AI Agent Skills (skill.sh / aiskill)"
         echo -e "  ${YELLOW}0)${RESET}  🚪 Kembali / Keluar"
         echo ""
-        read -r -p "Pilihan Anda [0-16]: " menu_opt
+        read -r -p "Pilihan Anda [0-17]: " menu_opt
 
         case "$menu_opt" in
             1)
@@ -897,6 +906,20 @@ interactive_menu() {
                 t="$(prompt_target "context-mode")"
                 log_info "Memasang context-mode ke target '$t'..."
                 install_context_mode "$t"
+                echo ""
+                read -r -p "Tekan ENTER untuk kembali..." _
+                ;;
+            17)
+                if ! command -v obscura >/dev/null 2>&1; then
+                    log_warn "Biner 'obscura' belum terpasang di sistem."
+                    read -r -p "Pasang Obscura Termux sekarang? (Y/n): " inst_obs
+                    if [[ ! "$inst_obs" =~ ^[Nn]$ ]] && [ -f "$REPO_DIR/bin/install-obscura.sh" ]; then
+                        bash "$REPO_DIR/bin/install-obscura.sh"
+                    fi
+                fi
+                t="$(prompt_target "Obscura Headless Browser")"
+                log_info "Memasang MCP: Obscura Headless Browser ke target '$t'..."
+                run_python_manager "install-mcp" "$REPO_DIR" "obscura" "$t"
                 echo ""
                 read -r -p "Tekan ENTER untuk kembali..." _
                 ;;

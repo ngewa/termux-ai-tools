@@ -215,6 +215,47 @@ assert_output_contains "Hapus kredensial pengujian $TEST_PROV" "dihapus" "$CONFI
 assert_output_contains "Hapus provider advanced $ADV_PROV" "dihapus" "$CONFIG_BIN" remove "$ADV_PROV"
 assert_output_contains "Status $TEST_PROV kembali BELUM" "[ BELUM ]" "$CONFIG_BIN" list
 
+# Test 16: Keyless Provider (Tanpa API Key)
+echo -e "\n${BOLD}16. Provider Tanpa API Key (Keyless):${RESET}"
+KL_PROV="ovhtest"
+KL_URL_FULL="https://oai.endpoints.kepler.ai.cloud.ovh.net/v1/chat/completions"
+KL_URL_NORM="https://oai.endpoints.kepler.ai.cloud.ovh.net/v1"
+KL_MODEL="Qwen3.8-27B"
+assert_output_contains "Set provider keyless dengan key kosong" "Tanpa Key" "$CONFIG_BIN" set "$KL_PROV" "" "opencode" "$KL_URL_FULL" "$KL_MODEL" "chat_completions" "OVHcloud AI"
+assert_output_contains "Info keyless menampilkan STATUS:AKTIF" "STATUS:AKTIF" "$CONFIG_BIN" info "$KL_PROV"
+assert_output_contains "Info keyless menampilkan API_KEY:Tanpa Key" "API_KEY:Tanpa Key" "$CONFIG_BIN" info "$KL_PROV"
+assert_output_contains "Info keyless menormalisasi Base URL (/v1)" "BASE_URL:$KL_URL_NORM" "$CONFIG_BIN" info "$KL_PROV"
+assert_output_contains "Tool-list opencode menampilkan keyless provider" "Tanpa Key" "$CONFIG_BIN" tool-list "opencode"
+assert_success "opencode.jsonc tidak menyimpan apiKey kosong & auth.json bersih" python3 -c "
+import json, os
+cfg = json.load(open(os.path.expanduser('~/.config/opencode/opencode.jsonc')))
+opts = cfg['provider']['$KL_PROV']['options']
+assert 'apiKey' not in opts, f'Unexpected apiKey in options: {opts}'
+assert opts['baseURL'] == '$KL_URL_NORM', opts['baseURL']
+auth_p = os.path.expanduser('~/.local/share/opencode/auth.json')
+auth = json.load(open(auth_p)) if os.path.exists(auth_p) else {}
+assert '$KL_PROV' not in auth, f'Unexpected keyless entry in auth.json: {auth}'
+"
+assert_output_contains "Disable keyless provider" "berhasil dinonaktifkan" "$CONFIG_BIN" disable "$KL_PROV" "opencode"
+assert_output_contains "Info keyless menjadi NONAKTIF" "STATUS_OPENCODE:NONAKTIF" "$CONFIG_BIN" info "$KL_PROV"
+assert_output_contains "Enable kembali keyless provider" "berhasil diaktifkan" "$CONFIG_BIN" enable "$KL_PROV" "opencode"
+assert_output_contains "Hapus keyless provider" "dihapus" "$CONFIG_BIN" remove "$KL_PROV" "opencode"
+
+# Test 17: Clear Key to Keyless via edit-field & Import from cURL
+echo -e "\n${BOLD}17. Ubah Key ke Keyless & Import dari cURL:${RESET}"
+assert_output_contains "Set provider dengan key sementara" "disimpan" "$CONFIG_BIN" set "keytoclear" "sk-temp1234567890" "opencode" "https://example.com/v1" "m1" "chat_completions"
+assert_output_contains "Hapus API key via edit-field (__NONE__)" "berhasil diubah" "$CONFIG_BIN" edit-field "keytoclear" key "__NONE__"
+assert_output_contains "Info berubah menjadi Tanpa Key" "API_KEY:Tanpa Key" "$CONFIG_BIN" info "keytoclear"
+assert_output_contains "Bersihkan provider keytoclear" "dihapus" "$CONFIG_BIN" remove "keytoclear" "opencode"
+
+CURL_SAMPLE="curl -X POST 'https://oai.endpoints.kepler.ai.cloud.ovh.net/v1/chat/completions' \\
+-H 'content-type: application/json' \\
+-d '{\"model\":\"Qwen3.8-27B\",\"messages\":[{\"role\":\"user\",\"content\":\"Eh\"}],\"stream\":true}'"
+assert_output_contains "Import cURL keyless ke opencode" "berhasil diimpor" bash -c "printf '%s\n' \"\$1\" | \"$CONFIG_BIN\" import-curl opencode" _ "$CURL_SAMPLE"
+assert_output_contains "Hasil import cURL memiliki ID ovh & model Qwen3.8-27B" "MODEL:Qwen3.8-27B" "$CONFIG_BIN" info "ovh"
+assert_output_contains "Hasil import cURL berstatus Tanpa Key" "API_KEY:Tanpa Key" "$CONFIG_BIN" info "ovh"
+assert_output_contains "Bersihkan provider ovh hasil import" "dihapus" "$CONFIG_BIN" remove "ovh" "opencode"
+
 # Final Summary
 echo -e "\n${BOLD}==================================================${RESET}"
 echo -e "Total Pengujian: $((PASSED + FAILED))"

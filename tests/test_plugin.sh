@@ -148,6 +148,13 @@ assert_output_contains "filesystem masih ada di OpenCode" "filesystem" grep "fil
 "$PLUGIN_BIN" remove sqlite oc >/dev/null 2>&1 || true
 "$PLUGIN_BIN" remove dummy-test agy >/dev/null 2>&1 || true
 
+# Test 5b: Obscura MCP Preset Installation & Removal
+echo -e "\n${BOLD}5b. Uji Preset MCP 'obscura' (Obscura Headless Browser):${RESET}"
+assert_success "Pasang MCP 'obscura' ke Keduanya (all)" "$PLUGIN_BIN" install obscura all
+assert_output_contains "obscura terdaftar di AGY mcp_config.json" "obscura" grep "obscura" "$AGY_MCP_CONFIG"
+assert_output_contains "obscura terdaftar di OpenCode" "obscura" grep "obscura" "$OPENCODE_CONFIG"
+assert_success "Hapus obscura dari Keduanya (all)" "$PLUGIN_BIN" remove obscura all
+
 # Test 6: Test Command Validation
 echo -e "\n${BOLD}6. Uji Perintah 'plugin.sh test':${RESET}"
 assert_output_contains "Uji biner command 'termux-device' berhasil" "[PASS]" "$PLUGIN_BIN" test termux-device
