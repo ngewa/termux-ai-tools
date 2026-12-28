@@ -757,9 +757,10 @@ interactive_menu() {
         echo -e "  ${GREEN}6)${RESET} 🗜️ Optimasi & SQLite VACUUM (Bebaskan GB Storage)"
         echo -e "  ${RED}7)${RESET} 🗑️ Prune / Hapus Sesi Lama Berdasarkan Umur"
         echo -e "  ${CYAN}8)${RESET} 🧠 Knowledge Memory & AI Brain (Solusi & Catatan Permanen)"
+        echo -e "  ${CYAN}9)${RESET} 🗜️ Ringkas DB Antigravity Besar -> Poin Penting (agy-digest)"
         echo -e "  ${YELLOW}0)${RESET} 🚪 Kembali / Keluar"
         echo ""
-        read -r -p "Pilihan Anda [0-8]: " menu_opt
+        read -r -p "Pilihan Anda [0-9]: " menu_opt
 
         case "$menu_opt" in
             1)
@@ -872,6 +873,18 @@ interactive_menu() {
                     bash "$REPO_DIR/memory.sh"
                 fi
                 ;;
+            9)
+                echo ""
+                bash "$SCRIPT_DIR/agy-digest.sh" list
+                echo ""
+                read -r -p "Masukkan ID atau path .db untuk diringkas (kosongkan untuk batal): " dig_target
+                if [ -n "$dig_target" ]; then
+                    echo ""
+                    bash "$SCRIPT_DIR/agy-digest.sh" digest "$dig_target"
+                fi
+                echo ""
+                read -r -p "Tekan ENTER untuk kembali..." _
+                ;;
             0)
                 echo "Keluar dari wizard."
                 break
@@ -942,6 +955,10 @@ case "$1" in
             exit 1
         fi
         ;;
+    digest|slim)
+        shift
+        exec bash "$SCRIPT_DIR/agy-digest.sh" "$@"
+        ;;
     help|--help|-h)
         echo -e "${BOLD}${CYAN}Termux AI Tools - Session Manager Usage:${RESET}"
         echo "  session.sh                         Buka menu interaktif TUI"
@@ -955,6 +972,7 @@ case "$1" in
         echo "  session.sh prune --days <N>        Hapus sesi yang lebih tua dari N hari"
         echo "  session.sh prune --keep <N>        Sisakan N sesi terbaru, hapus sisanya"
         echo "  session.sh resume <id_sesi>        Lanjutkan sesi di OpenCode"
+        echo "  session.sh digest <id|path.db>     Ringkas .db Antigravity besar -> .digest.md & .slim.db"
         echo "  session.sh memory <command>        Akses Knowledge Memory / AI Brain (CRUD & Search)"
         exit 0
         ;;

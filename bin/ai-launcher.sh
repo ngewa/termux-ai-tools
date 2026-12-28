@@ -68,6 +68,15 @@ case "$1" in
             exit 1
         fi
         ;;
+    obscura|obs)
+        shift
+        if [ -x "$PREFIX/bin/obscura" ]; then
+            exec "$PREFIX/bin/obscura" "$@"
+        else
+            echo -e "${RED}[ERROR]${RESET} Obscura belum terpasang. Jalankan: ai-tools install obscura"
+            exit 1
+        fi
+        ;;
     web)
         shift
         if [ -f "$TOOLS_DIR/service.sh" ]; then
@@ -114,6 +123,10 @@ case "$1" in
         shift
         run_tool_script "bin/session-manager.sh" "$@"
         ;;
+    digest|agy-digest)
+        shift
+        run_tool_script "bin/agy-digest.sh" "$@"
+        ;;
     plugin|mcp)
         shift
         run_tool_script "bin/plugin-installer.sh" "$@"
@@ -154,6 +167,7 @@ case "$1" in
         echo -e "  ${GREEN}ai oc [args...]${RESET}          Jalankan OpenCode v1 langsung"
         echo -e "  ${GREEN}ai oc2 [args...]${RESET}         Jalankan OpenCode v2 langsung"
         echo -e "  ${GREEN}ai agy [args...]${RESET}         Jalankan Antigravity CLI langsung"
+        echo -e "  ${GREEN}ai obscura [args...]${RESET}     Jalankan Obscura headless browser langsung"
         echo -e "  ${GREEN}ai web${RESET}                   Buka mode Web UI OpenCode & Browser"
         echo -e "  ${CYAN}ai skill [args...]${RESET}       Kelola AI Agent Skills (Prompt Master, Antislop, UI)"
         echo -e "  ${CYAN}ai agent [args...]${RESET}       Kelola AI Personas & Subagents (Roblox, Toolkit)"
@@ -164,6 +178,7 @@ case "$1" in
         echo -e "  ${CYAN}ai stats [args...]${RESET}       Statistik token, request & histori pemakaian"
         echo -e "  ${CYAN}ai config [args...]${RESET}      Wizard pengaturan API key & default model"
         echo -e "  ${CYAN}ai session [args...]${RESET}     Kelola sesi riwayat, ekspor & vacuum storage"
+        echo -e "  ${CYAN}ai digest [args...]${RESET}      Ringkas .db Antigravity besar menjadi poin penting"
         echo -e "  ${CYAN}ai doctor${RESET}                Jalankan pemeriksaan kesehatan sistem"
         echo -e "  ${CYAN}ai update${RESET}                Cek & update versi terbaru dari GitHub"
         echo -e "  ${CYAN}ai backup${RESET}                Export / backup pengaturan & token"
