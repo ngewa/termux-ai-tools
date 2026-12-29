@@ -10,7 +10,9 @@ Allows AI Coding Agents (OpenCode, Antigravity CLI) to interact natively with An
 - termux_open_url: Open a web URL in the Android default browser
 """
 
+import contextlib
 import datetime
+import fcntl
 import glob
 import json
 import os
@@ -19,10 +21,50 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 
 SERVER_NAME = "termux-device"
-SERVER_VERSION = "1.2.0"
+SERVER_VERSION = "1.3.1"
+
+MODEL_DISPLAY_NAMES = {
+    "gemini-4-neon-high": "Gemini Neon (High)",
+    "gemini-4-neon-xhigh": "Gemini Neon (XHigh)",
+    "gemini-4-neon-medium": "Gemini Neon (Medium)",
+    "gemini-4-neon-low": "Gemini Neon (Low)",
+    "gemini-4-carbon-medium": "Gemini Carbon (Medium)",
+    "gemini-4-carbon-high": "Gemini Carbon (High)",
+    "gemini-4-carbon-low": "Gemini Carbon (Low)",
+    "gemini-helium-high": "Gemini Helium (High)",
+    "gemini-helium-xhigh": "Gemini Helium (XHigh)",
+    "gemini-helium-medium": "Gemini Helium (Medium)",
+    "gemini-helium-low": "Gemini Helium (Low)",
+    "gemini-4-hydrogen-high": "Gemini Hydrogen (High)",
+    "gemini-4-hydrogen-xhigh": "Gemini Hydrogen (XHigh)",
+    "gemini-4-hydrogen-medium": "Gemini Hydrogen (Medium)",
+    "gemini-4-hydrogen-low": "Gemini Hydrogen (Low)",
+    "gemini-pro-orchestrator-neon": "Orchestrator (Neon)",
+    "gemini-pro-orchestrator": "Orchestrator (Carbon)",
+    "claude-opus-5-5-low": "Claude Opus 5.5 (Low)",
+    "claude-opus-5-5-medium": "Claude Opus 5.5 (Medium)",
+    "claude-opus-5-5-high": "Claude Opus 5.5 (High)",
+    "claude-sonnet-5-5-low": "Claude Sonnet 5.5 (Low)",
+    "claude-sonnet-5-5-medium": "Claude Sonnet 5.5 (Medium)",
+    "claude-sonnet-5-5-high": "Claude Sonnet 5.5 (High)",
+}
+
+_EFFORT_LABELS = {
+    "none": "None",
+    "low": "Low",
+    "medium": "Medium",
+    "high": "High",
+    "xhigh": "XHigh",
+    "max": "Max",
+}
+
+_MODEL_SELECTION_RE = re.compile(
+    r"changed setting `Model Selection` from .*? to ([^\n<]+?)\.\s+No need"
+)
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 BRIDGE_JAR = os.path.join(BASE_DIR, "termux-device-bridge.jar")
@@ -124,7 +166,7 @@ TOOLS = [
     },
     {
         "name": "termux_notify",
-        "description": "Kirim notifikasi ke status bar Android (berguna saat tugas panjang / build / review selesai).",
+        "description": "Kirim notifikasi ke status bar Android beserta metrik task, model aktif, dan sisa/pemakaian kuota /usage (berguna saat tugas panjang / build / review selesai).",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -246,11 +288,42 @@ def _format_duration(seconds):
     return f"{secs}s"
 
 
-def _find_active_transcript():
+def _format_model_name(slug, user_label=None, prefer_label=False):
+    label = (user_label or "").strip()
+    if prefer_label and label:
+        return label
+    raw = (slug or "").strip()
+    if not raw:
+        return label or ""
+    if raw in MODEL_DISPLAY_NAMES:
+        return MODEL_DISPLAY_NAMES[raw]
+
+    if raw == "gemini-pro-orchestrator":
+        return "Orchestrator (Carbon)"
+    m = re.match(r"^gemini-pro-orchestrator-([a-z0-9-]+)$", raw)
+    if m:
+        return f"Orchestrator ({m.group(1).replace('-', ' ').title()})"
+
+    m = re.match(r"^gemini-(?:\d+-)?([a-z]+)-(none|low|medium|high|xhigh|max)$", raw)
+    if m:
+        effort = _EFFORT_LABELS[m.group(2)]
+        return f"Gemini {m.group(1).title()} ({effort})"
+
+    m = re.match(r"^claude-([a-z]+)-(\d+)-(\d+)-(none|low|medium|high|xhigh|max)$", raw)
+    if m:
+        effort = _EFFORT_LABELS[m.group(4)]
+        return f"Claude {m.group(1).title()} {m.group(2)}.{m.group(3)} ({effort})"
+
+    if label:
+        return label
+    return raw
+
+
+def _find_active_session():
     home = os.path.expanduser("~")
     brain_root = os.path.join(home, ".gemini", "antigravity-cli", "brain")
     if not os.path.isdir(brain_root):
-        return None
+        return None, None, False
 
     # Walk ancestor processes to locate the owning agy process and its open conversation DB/lock
     pid = os.getppid()
@@ -270,11 +343,12 @@ def _find_active_transcript():
                         continue
                     m = conv_re.search(target)
                     if m:
+                        conv_id = m.group(1)
                         tpath = os.path.join(
-                            brain_root, m.group(1), ".system_generated", "logs", "transcript.jsonl"
+                            brain_root, conv_id, ".system_generated", "logs", "transcript.jsonl"
                         )
                         if os.path.isfile(tpath):
-                            return tpath
+                            return tpath, conv_id, True
             stat_fields = open(f"/proc/{pid}/stat", "r").read().split()
             pid = int(stat_fields[3])
         except Exception:
@@ -286,12 +360,22 @@ def _find_active_transcript():
         recent = [(os.path.getmtime(p), p) for p in candidates if now - os.path.getmtime(p) < 120]
         if recent:
             recent.sort(reverse=True)
-            return recent[0][1]
-    return None
+            tpath = recent[0][1]
+            m = re.search(r"/brain/([0-9a-fA-F-]{36})/", tpath)
+            return tpath, (m.group(1) if m else None), True
+    return None, None, saw_agy
 
 
-def _collect_task_metrics():
-    tpath = _find_active_transcript()
+def _find_active_transcript():
+    tpath, _, _ = _find_active_session()
+    return tpath
+
+
+def _collect_task_metrics(session_info=None):
+    if session_info is None:
+        tpath, conv_id, _ = _find_active_session()
+    else:
+        tpath, conv_id, _ = session_info
     if not tpath:
         return None
 
@@ -302,10 +386,15 @@ def _collect_task_metrics():
     turn_out = 0
     sess_reqs = 0
     sess_total = 0
+    turn_model_slug = ""
+    sess_model_slug = ""
+    last_slug_line = -1
+    last_model_label = ""
+    last_label_line = -1
 
     try:
         with open(tpath, "r", encoding="utf-8", errors="replace") as f:
-            for line in f:
+            for line_no, line in enumerate(f):
                 line = line.strip()
                 if not line:
                     continue
@@ -320,10 +409,23 @@ def _collect_task_metrics():
                     turn_in = 0
                     turn_cache = 0
                     turn_out = 0
+                    turn_model_slug = ""
+                    content = entry.get("content") or ""
+                    if isinstance(content, str):
+                        m = _MODEL_SELECTION_RE.search(content)
+                        if m:
+                            last_model_label = m.group(1).strip()
+                            last_label_line = line_no
                 elif etype == "PLANNER_RESPONSE":
                     in_t = int(entry.get("input_tokens") or 0)
                     cache_t = int(entry.get("cache_read_tokens") or 0)
                     out_t = int(entry.get("output_tokens") or 0)
+                    model_slug = (entry.get("model") or "").strip()
+                    if model_slug:
+                        sess_model_slug = model_slug
+                        last_slug_line = line_no
+                        if last_user_ts is not None:
+                            turn_model_slug = model_slug
                     sess_reqs += 1
                     sess_total += in_t + cache_t + out_t
                     if last_user_ts is not None:
@@ -349,6 +451,11 @@ def _collect_task_metrics():
     end_str = end_dt.strftime("%H:%M:%S")
     turn_total = turn_in + turn_cache + turn_out
 
+    effective_slug = turn_model_slug or sess_model_slug
+    prefer_label = last_label_line > last_slug_line and bool(last_model_label)
+    model_name = _format_model_name(effective_slug, last_model_label, prefer_label=prefer_label)
+    turn_key = f"{conv_id or tpath}:{last_user_ts}"
+
     return {
         "start": start_str,
         "end": end_str,
@@ -360,7 +467,399 @@ def _collect_task_metrics():
         "total_tokens": turn_total,
         "sess_reqs": sess_reqs,
         "sess_tokens": sess_total,
+        "model_slug": effective_slug,
+        "model": model_name,
+        "turn_key": turn_key,
     }
+
+
+def _usage_state_path():
+    override = os.environ.get("TERMUX_DEVICE_USAGE_STATE")
+    if override:
+        return override
+    home = os.path.expanduser("~")
+    return os.path.join(home, ".gemini", "antigravity-cli", "plugin_data", "termux-device", "usage_state.json")
+
+
+def _load_usage_state(path=None):
+    target = path or _usage_state_path()
+    try:
+        with open(target, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        if isinstance(data, dict) and isinstance(data.get("groups"), dict):
+            return data
+    except Exception:
+        pass
+    return {"version": 1, "groups": {}}
+
+
+def _save_usage_state(state, path=None):
+    target = path or _usage_state_path()
+    parent = os.path.dirname(target)
+    tmp_path = None
+    try:
+        os.makedirs(parent, exist_ok=True)
+        fd, tmp_path = tempfile.mkstemp(prefix=".usage_state_", suffix=".tmp", dir=parent)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(state, f, indent=2, sort_keys=True)
+        os.replace(tmp_path, target)
+    except Exception:
+        if tmp_path:
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
+
+
+def _find_agy_bin():
+    agy_bin = shutil.which("agy")
+    if agy_bin:
+        return agy_bin
+    prefix = os.environ.get("PREFIX", "/data/data/com.termux/files/usr")
+    candidate = os.path.join(prefix, "bin", "agy")
+    if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+        return candidate
+    return None
+
+
+def _fetch_agy_usage(timeout=None):
+    if os.environ.get("TERMUX_NOTIFY_DISABLE_USAGE") == "1":
+        return None
+    agy_bin = _find_agy_bin()
+    if not agy_bin:
+        return None
+    if timeout is None:
+        try:
+            timeout = max(2.0, min(float(os.environ.get("TERMUX_NOTIFY_USAGE_TIMEOUT", "15.0")), 45.0))
+        except (TypeError, ValueError):
+            timeout = 15.0
+    try:
+        rc, out, _ = run_cmd_safe([agy_bin, "usage", "--json"], timeout=timeout)
+        if rc != 0 or not out.strip():
+            return None
+        payload = json.loads(out)
+        groups = payload.get("command", {}).get("data", {}).get("groups")
+        if isinstance(groups, list) and groups:
+            return groups
+    except Exception:
+        return None
+    return None
+
+
+def _window_key(window_name, bucket_id):
+    w = (window_name or "").strip().lower()
+    bid = (bucket_id or "").strip().lower()
+    if w in ("5h", "5-hour") or bid.endswith("-5h"):
+        return "5h"
+    if w in ("weekly", "7d") or "weekly" in bid:
+        return "weekly"
+    return w or bid
+
+
+def _select_usage_group(groups, model_slug="", model_name=""):
+    if not groups:
+        return None
+
+    base_name = re.sub(r"\s*\([^)]*\)\s*$", "", (model_name or "").strip()).lower()
+    if base_name:
+        for grp in groups:
+            desc = (grp.get("description") or "").lower()
+            if base_name in desc:
+                return grp
+
+    slug = (model_slug or "").lower()
+    is_3p = any(tok in slug for tok in ("claude", "gpt", "openai", "anthropic", "o1-", "o3-", "o4-")) or any(
+        tok in base_name for tok in ("claude", "gpt")
+    )
+    for grp in groups:
+        gname = (grp.get("name") or "").lower()
+        buckets = grp.get("buckets") or []
+        bucket_ids = " ".join((b.get("id") or "").lower() for b in buckets)
+        if is_3p and ("claude" in gname or "gpt" in gname or "3p-" in bucket_ids):
+            return grp
+        if not is_3p and ("gemini" in gname or "gemini-" in bucket_ids):
+            return grp
+
+    return groups[0]
+
+
+@contextlib.contextmanager
+def _usage_state_lock(path=None):
+    target = path or _usage_state_path()
+    parent = os.path.dirname(target)
+    os.makedirs(parent, exist_ok=True)
+    lock_path = target + ".lock"
+    with open(lock_path, "a+", encoding="utf-8") as lf:
+        fcntl.flock(lf.fileno(), fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(lf.fileno(), fcntl.LOCK_UN)
+
+
+def _extract_groups_buckets(groups):
+    out = {}
+    for grp in groups or []:
+        group_name = grp.get("name") or "Quota"
+        buckets = {}
+        for b in grp.get("buckets") or []:
+            rem_raw = b.get("remaining_fraction")
+            if rem_raw is None:
+                continue
+            try:
+                rem_frac = max(0.0, min(1.0, float(rem_raw)))
+            except (TypeError, ValueError):
+                continue
+            key = _window_key(b.get("window"), b.get("id"))
+            buckets[key] = {
+                "id": b.get("id") or key,
+                "window": key,
+                "remaining_fraction": rem_frac,
+                "reset_time": b.get("reset_time") or "",
+            }
+        if buckets:
+            out[group_name] = buckets
+    return out
+
+
+def _record_prompt_baseline(conv_id=None, groups=None, state_path=None, started_at=None, max_reuse_age=15.0):
+    if os.environ.get("TERMUX_NOTIFY_DISABLE_USAGE") == "1":
+        return False
+    now_ts = time.time()
+    hook_started = float(started_at) if started_at is not None else now_ts
+    key = (conv_id or "_global").strip() or "_global"
+
+    reused_groups = None
+    if groups is None:
+        with _usage_state_lock(state_path):
+            state = _load_usage_state(state_path)
+            cand = {}
+            newest_ok = True
+            for gname, gstate in (state.get("groups") or {}).items():
+                latest = gstate.get("latest") if isinstance(gstate, dict) else None
+                if not isinstance(latest, dict):
+                    continue
+                lts = latest.get("epoch")
+                if lts is None or (now_ts - float(lts)) > max_reuse_age:
+                    newest_ok = False
+                    break
+                if latest.get("buckets"):
+                    cand[gname] = latest["buckets"]
+            if newest_ok and cand:
+                reused_groups = cand
+
+    if reused_groups is not None:
+        group_buckets = reused_groups
+    else:
+        fetched = groups if groups is not None else _fetch_agy_usage()
+        group_buckets = _extract_groups_buckets(fetched)
+    if not group_buckets:
+        return False
+
+    now_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
+    with _usage_state_lock(state_path):
+        state = _load_usage_state(state_path)
+        for gname, buckets in group_buckets.items():
+            gstate = state["groups"].get(gname)
+            if not isinstance(gstate, dict):
+                gstate = {}
+            latest = gstate.get("latest") if isinstance(gstate.get("latest"), dict) else None
+            latest_epoch = float(latest.get("epoch") or 0.0) if latest else 0.0
+
+            # Jangan timpa baseline jika task sudah keburu selesai setelah hook dimulai
+            if latest and latest_epoch >= hook_started and groups is None and reused_groups is None:
+                continue
+
+            pbs = gstate.get("prompt_baselines")
+            if not isinstance(pbs, dict):
+                pbs = {}
+            # Batasi ukuran dictionary prompt_baselines agar file tetap kecil
+            if len(pbs) > 40:
+                oldest = sorted(pbs.items(), key=lambda kv: float((kv[1] or {}).get("started_at") or 0.0))
+                for old_k, _ in oldest[: len(pbs) - 30]:
+                    pbs.pop(old_k, None)
+            pbs[key] = {
+                "started_at": hook_started,
+                "timestamp": now_iso,
+                "buckets": buckets,
+            }
+            gstate["prompt_baselines"] = pbs
+            if not latest:
+                gstate["latest"] = {
+                    "timestamp": now_iso,
+                    "epoch": time.time(),
+                    "turn_key": "",
+                    "buckets": buckets,
+                }
+            state["groups"][gname] = gstate
+        _save_usage_state(state, state_path)
+    return True
+
+
+def _compute_usage_summary(groups, model_slug="", model_name="", turn_key=None, conv_id=None, state_path=None, persist=True):
+    grp = _select_usage_group(groups, model_slug=model_slug, model_name=model_name)
+    if not grp:
+        return None
+
+    group_name = grp.get("name") or "Quota"
+    extracted = _extract_groups_buckets([grp])
+    raw_buckets = extracted.get(group_name) or {}
+    if not raw_buckets:
+        return None
+
+    pb_key = (conv_id or "").strip()
+    now_epoch = time.time()
+    now_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
+
+    with _usage_state_lock(state_path):
+        state = _load_usage_state(state_path)
+        gstate = state["groups"].get(group_name)
+        if not isinstance(gstate, dict):
+            gstate = {}
+
+        latest = gstate.get("latest") if isinstance(gstate.get("latest"), dict) else None
+        turn_baseline = gstate.get("turn_baseline") if isinstance(gstate.get("turn_baseline"), dict) else None
+        pbs = gstate.get("prompt_baselines") if isinstance(gstate.get("prompt_baselines"), dict) else {}
+
+        prompt_entry = pbs.get(pb_key) if pb_key and isinstance(pbs.get(pb_key), dict) else None
+        global_entry = pbs.get("_global") if isinstance(pbs.get("_global"), dict) else None
+        pb_candidate = prompt_entry or global_entry
+        pb_is_fresh = False
+        if isinstance(pb_candidate, dict) and pb_candidate.get("buckets"):
+            latest_epoch = float(latest.get("epoch") or 0.0) if latest else 0.0
+            pb_started = float(pb_candidate.get("started_at") or 0.0)
+            pb_is_fresh = (not latest) or (pb_started >= latest_epoch)
+
+        if turn_key and latest and latest.get("turn_key") == turn_key and turn_baseline:
+            prev_source = turn_baseline
+            baseline_source = turn_baseline.get("source") or "previous_notify"
+        elif pb_is_fresh:
+            prev_source = pb_candidate
+            baseline_source = "prompt_hook"
+            turn_baseline = {
+                "turn_key": turn_key or "",
+                "source": baseline_source,
+                "buckets": pb_candidate.get("buckets") or {},
+            }
+        else:
+            prev_source = latest
+            baseline_source = "previous_notify" if latest else "none"
+            turn_baseline = {
+                "turn_key": turn_key or "",
+                "source": baseline_source,
+                "buckets": (latest.get("buckets") if latest else {}) or {},
+            }
+
+        prev_buckets = (prev_source.get("buckets") if isinstance(prev_source, dict) else {}) or {}
+
+        summary_buckets = {}
+        for key, curr in raw_buckets.items():
+            rem_frac = curr["remaining_fraction"]
+            rem_pct = round(rem_frac * 100.0, 2)
+            used_total_pct = round(max(0.0, min(100.0, 100.0 - rem_pct)), 2)
+            delta_pct = None
+            was_reset = False
+
+            prev = prev_buckets.get(key)
+            if isinstance(prev, dict) and prev.get("remaining_fraction") is not None:
+                try:
+                    prev_frac = float(prev["remaining_fraction"])
+                except (TypeError, ValueError):
+                    prev_frac = None
+                prev_reset = prev.get("reset_time") or ""
+                curr_reset = curr["reset_time"]
+                if prev_frac is not None:
+                    if (curr_reset and prev_reset and curr_reset != prev_reset) or (rem_frac > prev_frac + 1e-4):
+                        was_reset = True
+                    else:
+                        delta_pct = round(max(0.0, (prev_frac - rem_frac) * 100.0), 2)
+
+            summary_buckets[key] = {
+                "id": curr["id"],
+                "window": key,
+                "remaining_pct": rem_pct,
+                "used_total_pct": used_total_pct,
+                "delta_pct": delta_pct,
+                "reset": was_reset,
+                "reset_time": curr["reset_time"],
+            }
+
+        if persist:
+            if pb_key and pb_key in pbs and pb_is_fresh:
+                pbs.pop(pb_key, None)
+            all_buckets = _extract_groups_buckets(groups)
+            for gname, buckets in all_buckets.items():
+                gs = state["groups"].get(gname)
+                if not isinstance(gs, dict):
+                    gs = {}
+                if gname == group_name:
+                    gs["turn_baseline"] = turn_baseline
+                    gs["prompt_baselines"] = pbs
+                gs["latest"] = {
+                    "timestamp": now_iso,
+                    "epoch": now_epoch,
+                    "turn_key": (turn_key or "") if gname == group_name else (gs.get("latest", {}).get("turn_key") or ""),
+                    "buckets": buckets,
+                }
+                state["groups"][gname] = gs
+            _save_usage_state(state, state_path)
+
+    return {
+        "group": group_name,
+        "baseline_source": baseline_source,
+        "buckets": summary_buckets,
+    }
+
+
+def _format_usage_lines(usage_summary):
+    if not usage_summary:
+        return [], ""
+    buckets = usage_summary.get("buckets") or {}
+    label_map = {"5h": "5h", "weekly": "7d"}
+    ordered_keys = [k for k in ("5h", "weekly") if k in buckets] + [
+        k for k in sorted(buckets.keys()) if k not in ("5h", "weekly")
+    ]
+
+    delta_parts = []
+    any_reset = False
+    usage_lines = []
+    primary_rem = ""
+    primary_delta = ""
+    primary_total = ""
+
+    for key in ordered_keys:
+        b = buckets[key]
+        label = label_map.get(key, key)
+        rem = b["remaining_pct"]
+        used_total = b["used_total_pct"]
+        delta = b.get("delta_pct")
+        was_reset = b.get("reset", False)
+
+        if delta is not None:
+            delta_parts.append(f"{label} {delta:.2f}%")
+            if not primary_delta:
+                primary_delta = f"abis {label} {delta:.2f}%"
+        elif was_reset:
+            any_reset = True
+
+        if not primary_rem:
+            primary_rem = f"{label} {rem:.2f}%"
+            primary_total = f"(total kepake {used_total:.2f}%)"
+
+        suffix = " (reset)" if was_reset else ""
+        usage_lines.append(f"Usage {label}: {rem:.2f}% sisa (total kepake {used_total:.2f}%){suffix}")
+
+    if delta_parts:
+        lines = [f"Task ini abis: {' • '.join(delta_parts)}"] + usage_lines
+        short_usage = f"{primary_delta} • sisa {primary_rem}" if primary_rem else primary_delta
+    elif any_reset:
+        lines = ["Task ini abis: reset kuota terdeteksi"] + usage_lines
+        short_usage = f"sisa {primary_rem} (reset)" if primary_rem else "reset kuota"
+    else:
+        lines = ["Task ini abis: menunggu baseline task pertama"] + usage_lines
+        short_usage = f"sisa {primary_rem} {primary_total}".strip()
+
+    return lines, short_usage
 
 
 _LAST_NOTIFY_ID = 0
@@ -388,11 +887,28 @@ def _resolve_notify_id(notify_id):
 
 def handle_notify(title, content, sound=True, notify_id=None):
     resolved_id = _resolve_notify_id(notify_id)
-    metrics = _collect_task_metrics()
+    session_info = _find_active_session()
+    _, conv_id, saw_agy = session_info
+    metrics = _collect_task_metrics(session_info=session_info)
+
+    usage_summary = None
+    if saw_agy:
+        groups = _fetch_agy_usage()
+        if groups:
+            usage_summary = _compute_usage_summary(
+                groups,
+                model_slug=(metrics.get("model_slug", "") if metrics else ""),
+                model_name=(metrics.get("model", "") if metrics else ""),
+                turn_key=(metrics.get("turn_key") if metrics else None),
+                conv_id=conv_id,
+            )
+
     full_content = content
     subtext = ""
     short_text = ""
 
+    stats_lines = []
+    short_parts = []
     if metrics:
         subtext = f"{metrics['start']} -> {metrics['end']} ({metrics['duration']})"
         tok_total = _format_tokens(metrics["total_tokens"])
@@ -400,13 +916,31 @@ def handle_notify(title, content, sound=True, notify_id=None):
         tok_cache = _format_tokens(metrics["cache_tokens"])
         tok_out = _format_tokens(metrics["out_tokens"])
         req_count = metrics["reqs"]
+        model_name = metrics.get("model") or ""
 
-        short_text = f"{content} | {req_count} req • {tok_total} tok" if content else f"{req_count} req • {tok_total} tok"
-        stats_block = (
-            f"Start: {metrics['start']} | End: {metrics['end']} | Durasi: {metrics['duration']}\n"
+        stats_lines.append(f"Start: {metrics['start']} | End: {metrics['end']} | Durasi: {metrics['duration']}")
+        if model_name:
+            stats_lines.append(f"Model: {model_name}")
+            short_parts.append(model_name)
+        stats_lines.append(
             f"Requests: {req_count} | Tokens: {tok_total} (In: {tok_in} • Cache: {tok_cache} • Out: {tok_out})"
         )
+
+    usage_lines, short_usage = _format_usage_lines(usage_summary)
+    if usage_lines:
+        stats_lines.extend(usage_lines)
+        if short_usage:
+            short_parts.append(short_usage)
+
+    if metrics:
+        short_parts.append(f"{metrics['reqs']} req • {_format_tokens(metrics['total_tokens'])} tok")
+
+    if stats_lines:
+        stats_block = "\n".join(stats_lines)
         full_content = f"{content}\n\n{stats_block}" if content else stats_block
+    if short_parts:
+        meta_short = " • ".join(short_parts)
+        short_text = f"{content} | {meta_short}" if content else meta_short
 
     if has_termux_api_app() and shutil.which("termux-notification"):
         try:
@@ -568,7 +1102,50 @@ def process_message(msg):
         return None
 
 
+def _handle_hook_baseline():
+    """Fast non-blocking hook entrypoint for SessionStart / UserPromptSubmit."""
+    conv_id = ""
+    try:
+        raw = sys.stdin.read()
+        if raw.strip():
+            payload = json.loads(raw)
+            conv_id = str(payload.get("conversationId") or payload.get("conversation_id") or "")
+    except Exception:
+        pass
+
+    if os.environ.get("TERMUX_NOTIFY_DISABLE_USAGE") != "1":
+        started_at = f"{time.time():.6f}"
+        script_path = os.path.abspath(__file__)
+        try:
+            subprocess.Popen(
+                [sys.executable, script_path, "--snapshot-worker", conv_id, started_at],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+                close_fds=True,
+            )
+        except Exception:
+            pass
+
+    sys.stdout.write("{}")
+    sys.stdout.flush()
+
+
 def main():
+    if len(sys.argv) >= 2:
+        if sys.argv[1] == "--hook-baseline":
+            _handle_hook_baseline()
+            return
+        if sys.argv[1] == "--snapshot-worker":
+            conv_id = sys.argv[2] if len(sys.argv) >= 3 else ""
+            try:
+                started_at = float(sys.argv[3]) if len(sys.argv) >= 4 else time.time()
+            except ValueError:
+                started_at = time.time()
+            _record_prompt_baseline(conv_id=conv_id, started_at=started_at)
+            return
+
     for line in sys.stdin:
         line = line.strip()
         if not line:
