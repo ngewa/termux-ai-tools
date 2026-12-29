@@ -1,0 +1,4 @@
+{
+  "name": "termux-task-notify",
+  "description": "Otomatis getar dan kirim notifikasi suara via MCP termux-device setiap kali task selesai."
+}

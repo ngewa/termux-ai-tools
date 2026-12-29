@@ -1,0 +1,18 @@
+{
+  "termux-task-notify-baseline": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "P=\"${PREFIX:-/data/data/com.termux/files/usr}/bin/python3\"; [ -x \"$P\" ] || P=\"$(command -v python3 2>/dev/null || true)\"; S=\"${HOME:-/data/data/com.termux/files/home}/termux-ai-tools/mcp/termux-device/server.py\"; [ -n \"$P\" ] && [ -x \"$P\" ] && [ -f \"$S\" ] && exec \"$P\" \"$S\" --hook-baseline || printf '{}'",
+        "timeout": 5
+      }
+    ],
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "P=\"${PREFIX:-/data/data/com.termux/files/usr}/bin/python3\"; [ -x \"$P\" ] || P=\"$(command -v python3 2>/dev/null || true)\"; S=\"${HOME:-/data/data/com.termux/files/home}/termux-ai-tools/mcp/termux-device/server.py\"; [ -n \"$P\" ] && [ -x \"$P\" ] && [ -f \"$S\" ] && exec \"$P\" \"$S\" --hook-baseline || printf '{}'",
+        "timeout": 5
+      }
+    ]
+  }
+}
