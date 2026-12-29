@@ -811,6 +811,19 @@ def _compute_usage_summary(groups, model_slug="", model_name="", turn_key=None, 
     }
 
 
+def _format_reset_time(value):
+    """Ubah reset_time ISO jadi jam lokal; tambahkan tanggal jika bukan hari ini."""
+    if not value:
+        return ""
+    try:
+        dt = datetime.datetime.fromisoformat(str(value).replace("Z", "+00:00")).astimezone()
+    except (TypeError, ValueError):
+        return ""
+    if dt.date() == datetime.datetime.now().astimezone().date():
+        return dt.strftime("%H:%M")
+    return dt.strftime("%d/%m %H:%M")
+
+
 def _format_usage_lines(usage_summary):
     if not usage_summary:
         return [], ""
@@ -820,46 +833,45 @@ def _format_usage_lines(usage_summary):
         k for k in sorted(buckets.keys()) if k not in ("5h", "weekly")
     ]
 
-    delta_parts = []
-    any_reset = False
     usage_lines = []
     primary_rem = ""
     primary_delta = ""
-    primary_total = ""
+    any_reset = False
 
     for key in ordered_keys:
         b = buckets[key]
         label = label_map.get(key, key)
         rem = b["remaining_pct"]
-        used_total = b["used_total_pct"]
         delta = b.get("delta_pct")
         was_reset = b.get("reset", False)
+        any_reset = any_reset or was_reset
 
-        if delta is not None:
-            delta_parts.append(f"{label} {delta:.2f}%")
-            if not primary_delta:
-                primary_delta = f"abis {label} {delta:.2f}%"
-        elif was_reset:
-            any_reset = True
-
+        if delta is not None and not primary_delta:
+            primary_delta = f"abis {label} {delta:.2f}%"
         if not primary_rem:
             primary_rem = f"{label} {rem:.2f}%"
-            primary_total = f"(total kepake {used_total:.2f}%)"
 
-        suffix = " (reset)" if was_reset else ""
-        usage_lines.append(f"Usage {label}: {rem:.2f}% sisa (total kepake {used_total:.2f}%){suffix}")
+        if delta is not None:
+            task_part = f"task ini -{delta:.2f}%"
+        elif was_reset:
+            task_part = "baru reset"
+        else:
+            task_part = "task ini —"
 
-    if delta_parts:
-        lines = [f"Task ini abis: {' • '.join(delta_parts)}"] + usage_lines
-        short_usage = f"{primary_delta} • sisa {primary_rem}" if primary_rem else primary_delta
-    elif any_reset:
-        lines = ["Task ini abis: reset kuota terdeteksi"] + usage_lines
-        short_usage = f"sisa {primary_rem} (reset)" if primary_rem else "reset kuota"
+        parts = [f"{label}: sisa {rem:.2f}%", task_part]
+        reset_at = _format_reset_time(b.get("reset_time"))
+        if reset_at:
+            parts.append(f"reset {reset_at}")
+        usage_lines.append("📊 " + " · ".join(parts))
+
+    if primary_delta:
+        short_usage = f"{primary_delta} • sisa {primary_rem}"
+    elif primary_rem:
+        short_usage = f"sisa {primary_rem}" + (" (reset)" if any_reset else "")
     else:
-        lines = ["Task ini abis: menunggu baseline task pertama"] + usage_lines
-        short_usage = f"sisa {primary_rem} {primary_total}".strip()
+        short_usage = ""
 
-    return lines, short_usage
+    return usage_lines, short_usage
 
 
 _LAST_NOTIFY_ID = 0
@@ -918,13 +930,12 @@ def handle_notify(title, content, sound=True, notify_id=None):
         req_count = metrics["reqs"]
         model_name = metrics.get("model") or ""
 
-        stats_lines.append(f"Start: {metrics['start']} | End: {metrics['end']} | Durasi: {metrics['duration']}")
         if model_name:
-            stats_lines.append(f"Model: {model_name}")
+            stats_lines.append(f"🤖 {model_name} · {req_count} req")
             short_parts.append(model_name)
-        stats_lines.append(
-            f"Requests: {req_count} | Tokens: {tok_total} (In: {tok_in} • Cache: {tok_cache} • Out: {tok_out})"
-        )
+        else:
+            stats_lines.append(f"🤖 {req_count} req")
+        stats_lines.append(f"🔢 {tok_total} (in {tok_in} · cache {tok_cache} · out {tok_out})")
 
     usage_lines, short_usage = _format_usage_lines(usage_summary)
     if usage_lines:
@@ -944,7 +955,11 @@ def handle_notify(title, content, sound=True, notify_id=None):
 
     if has_termux_api_app() and shutil.which("termux-notification"):
         try:
-            cmd = ["termux-notification", "--id", str(resolved_id), "--title", title, "--content", full_content]
+            api_content = full_content
+            if subtext:
+                time_line = f"🕒 {subtext}"
+                api_content = f"{full_content}\n{time_line}" if full_content else time_line
+            cmd = ["termux-notification", "--id", str(resolved_id), "--title", title, "--content", api_content]
             if sound:
                 cmd.append("--sound")
             rc, _, _ = run_cmd_safe(cmd, timeout=4.0)
