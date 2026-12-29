@@ -478,7 +478,8 @@ def _usage_state_path():
     if override:
         return override
     home = os.path.expanduser("~")
-    return os.path.join(home, ".gemini", "antigravity-cli", "plugin_data", "termux-device", "usage_state.json")
+    cache_root = os.environ.get("XDG_CACHE_HOME") or os.path.join(home, ".cache")
+    return os.path.join(cache_root, "termux-device", "usage_state.json")
 
 
 def _load_usage_state(path=None):
@@ -769,7 +770,9 @@ def _compute_usage_summary(groups, model_slug="", model_name="", turn_key=None, 
                 prev_reset = prev.get("reset_time") or ""
                 curr_reset = curr["reset_time"]
                 if prev_frac is not None:
-                    if (curr_reset and prev_reset and curr_reset != prev_reset) or (rem_frac > prev_frac + 1e-4):
+                    same_window = bool(curr_reset and prev_reset and curr_reset == prev_reset)
+                    reset_jump = 0.02 if same_window else 1e-4
+                    if (curr_reset and prev_reset and curr_reset != prev_reset) or (rem_frac > prev_frac + reset_jump):
                         was_reset = True
                     else:
                         delta_pct = round(max(0.0, (prev_frac - rem_frac) * 100.0), 2)
@@ -1118,17 +1121,23 @@ def process_message(msg):
 
 
 def _handle_hook_baseline():
-    """Fast non-blocking hook entrypoint for SessionStart / UserPromptSubmit."""
+    """Fast non-blocking hook entrypoint for SessionStart / PreInvocation / UserPromptSubmit."""
     conv_id = ""
+    skip_worker = False
     try:
         raw = sys.stdin.read()
         if raw.strip():
             payload = json.loads(raw)
             conv_id = str(payload.get("conversationId") or payload.get("conversation_id") or "")
+            event_name = str(payload.get("hookEventName") or "")
+            if event_name == "PreInvocation" or "invocationNum" in payload:
+                inv_num = payload.get("invocationNum", 0)
+                if inv_num is not None and int(inv_num) != 0:
+                    skip_worker = True
     except Exception:
         pass
 
-    if os.environ.get("TERMUX_NOTIFY_DISABLE_USAGE") != "1":
+    if not skip_worker and os.environ.get("TERMUX_NOTIFY_DISABLE_USAGE") != "1":
         started_at = f"{time.time():.6f}"
         script_path = os.path.abspath(__file__)
         try:
