@@ -9,7 +9,7 @@
     ],
     "PostToolUse": [
       {
-        "matcher": "write_file|edit_file|replace",
+        "matcher": "^(write_file|edit_file|replace|mcp_agy-fast_fast_apply_edits|mcp__agy-fast_fast__apply_edits)$",
         "hooks": [
           {
             "type": "command",
