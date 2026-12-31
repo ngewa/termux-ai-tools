@@ -419,7 +419,7 @@ def set_provider_target(pid, target):
     name = details["name"]
 
     if target not in TARGET_TOOLS:
-        target = "all"
+        raise ValueError(f"Target tidak valid '{target}'. Pilih: opencode, agy, atau all")
 
     # 1. Update auth.json (omit empty keyless entries to avoid breaking OpenCode auth)
     if key:
@@ -562,13 +562,15 @@ def normalize_base_url(url):
     return u
 
 def is_provider_configured(pid, auth_data, config_data, agy_data, target="auto"):
-    has_auth_key = bool(auth_data.get(pid, {}).get("key"))
+    auth_entry = auth_data.get(pid, {})
+    has_auth_key = bool(auth_entry.get("key"))
+    auth_target = auth_entry.get("target", "all")
     has_oc = isinstance(config_data.get("provider"), dict) and pid in config_data["provider"]
     has_agy = isinstance(agy_data.get("providers"), dict) and pid in agy_data["providers"]
     if target == "opencode":
-        return has_oc or has_auth_key
+        return has_oc or (has_auth_key and auth_target in ("all", "opencode"))
     if target == "agy":
-        return has_agy or has_auth_key
+        return has_agy or (has_auth_key and auth_target in ("all", "agy"))
     return has_oc or has_agy or has_auth_key
 
 def suggest_provider_id(base_url):
@@ -797,8 +799,10 @@ if cmd in ("list", "status"):
             base_show = details["base_url"] or "(bawaan provider)"
             mod_show = details["model"] or "(bawaan provider)"
             mode_full = API_MODES.get(details["api_mode"], {}).get("label", details["api_mode"])
-            st_oc_txt = "\033[31mNONAKTIF\033[0m" if is_dis_oc else "\033[32mAKTIF\033[0m"
-            st_agy_txt = "\033[31mNONAKTIF\033[0m" if is_dis_agy else "\033[32mAKTIF\033[0m"
+            has_oc_cfg = is_provider_configured(pid, auth_data, config_data, agy_data, target="opencode")
+            has_agy_cfg = is_provider_configured(pid, auth_data, config_data, agy_data, target="agy")
+            st_oc_txt = "\033[33m-\033[0m" if not has_oc_cfg and pid not in config_data.get("disabled_providers", []) else ("\033[31mNONAKTIF\033[0m" if is_dis_oc else "\033[32mAKTIF\033[0m")
+            st_agy_txt = "\033[33m-\033[0m" if not has_agy_cfg and pid not in agy_data.get("disabled_providers", []) else ("\033[31mNONAKTIF\033[0m" if is_dis_agy else "\033[32mAKTIF\033[0m")
             custom_details.append(f"  • \033[1m{pid:<10}\033[0m: Target=\033[36m{tgt_display}\033[0m [OC:{st_oc_txt}|AGY:{st_agy_txt}] | BaseURL=\033[33m{base_show}\033[0m | Model=\033[32m{mod_show}\033[0m | Mode=\033[35m{mode_full}\033[0m")
 
     print("-" * 90)
@@ -884,8 +888,8 @@ elif cmd == "info":
     has_oc_cfg = is_provider_configured(provider, auth_data, config_data, agy_data, target="opencode")
     has_agy_cfg = is_provider_configured(provider, auth_data, config_data, agy_data, target="agy")
     status_str = "NONAKTIF" if is_dis else ("AKTIF" if has_cfg else "BELUM_DIATUR")
-    status_oc_str = "NONAKTIF" if is_dis_oc else ("AKTIF" if has_oc_cfg else "BELUM_DIATUR")
-    status_agy_str = "NONAKTIF" if is_dis_agy else ("AKTIF" if has_agy_cfg else "BELUM_DIATUR")
+    status_oc_str = "BELUM_DIATUR" if not has_oc_cfg and provider not in config_data.get("disabled_providers", []) else ("NONAKTIF" if is_dis_oc else "AKTIF")
+    status_agy_str = "BELUM_DIATUR" if not has_agy_cfg and provider not in agy_data.get("disabled_providers", []) else ("NONAKTIF" if is_dis_agy else "AKTIF")
     mode_info = API_MODES.get(details["api_mode"], {"label": details["api_mode"], "desc": ""})
     target_name = TARGET_TOOLS.get(details["target"], details["target"])
     key_display = mask_key(details["key"]) if details["key"] else ("Tanpa Key" if has_cfg else "")
@@ -905,21 +909,22 @@ elif cmd == "set":
     # Arguments:
     # 2: provider
     # 3: key (empty string or __NONE__ for keyless provider)
-    # 4: target (optional: all, opencode, agy; default: all)
+    # 4: target (wajib: all, opencode, agy)
     # 5: baseURL (optional)
     # 6: model (optional)
     # 7: apiMode (optional: auto, chat_completions, responses, responses_compat; default: auto)
     # 8: name (optional display name)
     if len(sys.argv) < 4:
-        print("Usage: set <provider> <key|__NONE__> [target] [baseURL] [model] [apiMode] [name]")
+        print("Usage: set <provider> <key|__NONE__> <target> [baseURL] [model] [apiMode] [name]")
         sys.exit(1)
     provider = sys.argv[2].lower()
     raw_key = sys.argv[3].strip()
     key = "" if raw_key in ("", "__NONE__", "__CLEAR__") else raw_key
 
-    target = sys.argv[4].lower() if len(sys.argv) > 4 and sys.argv[4].strip() else "all"
+    target = sys.argv[4].strip().lower() if len(sys.argv) > 4 else ""
     if target not in TARGET_TOOLS:
-        target = "all"
+        print("Error: Target wajib ditentukan secara eksplisit (opencode, agy, atau all).")
+        sys.exit(1)
 
     base_url = normalize_base_url(sys.argv[5]) if len(sys.argv) > 5 else ""
     if not base_url and provider in KNOWN_PROVIDERS:
@@ -1101,9 +1106,14 @@ elif cmd == "edit":
     agy_data = load_agy_settings()
     details = get_provider_details(provider, auth_data, config_data, agy_data)
 
-    target = sys.argv[3].lower() if len(sys.argv) > 3 and sys.argv[3].strip() and sys.argv[3].strip() != "__KEEP__" else details["target"]
-    if target not in TARGET_TOOLS:
-        target = details["target"] or "all"
+    raw_target = sys.argv[3].strip() if len(sys.argv) > 3 else "__KEEP__"
+    if not raw_target or raw_target == "__KEEP__":
+        target = details["target"]
+    else:
+        target = raw_target.lower()
+        if target not in TARGET_TOOLS:
+            print(f"Error: Target tidak valid '{raw_target}'. Pilih: opencode, agy, atau all.")
+            sys.exit(1)
 
     base_url = normalize_base_url(sys.argv[4]) if len(sys.argv) > 4 and sys.argv[4].strip() != "__KEEP__" else details["base_url"]
     model = sys.argv[5].strip() if len(sys.argv) > 5 and sys.argv[5].strip() != "__KEEP__" else details["model"]
@@ -1512,6 +1522,68 @@ select_agy_model_preset() {
 # ------------------------------------------------------------------------------
 # Interactive Menu Wizard
 # ------------------------------------------------------------------------------
+SELECTED_TARGET=""
+
+prompt_target_tool() {
+    local heading="${1:-Pilih Target Integrasi AI (wajib pilih):}"
+    local label_1="${2:-OpenCode saja (v1 & v2)      (Simpan ke ~/.config/opencode)}"
+    local label_2="${3:-Antigravity CLI saja (agy)   (Simpan ke ~/.gemini/antigravity-cli)}"
+    local label_3="${4:-Keduanya / Universal         (Aktif di OpenCode & agy)}"
+    local choice=""
+
+    SELECTED_TARGET=""
+    while true; do
+        echo ""
+        echo -e "${BOLD}${heading}${RESET}"
+        echo -e "  ${GREEN}1)${RESET} ${label_1}"
+        echo -e "  ${MAGENTA}2)${RESET} ${label_2}"
+        echo -e "  ${CYAN}3)${RESET} ${label_3}"
+        echo -e "  ${YELLOW}0)${RESET} Batal"
+        if ! read -r -p "Pilih target [0-3] (wajib pilih): " choice; then
+            echo ""
+            return 1
+        fi
+        case "$choice" in
+            1) SELECTED_TARGET="opencode"; return 0 ;;
+            2) SELECTED_TARGET="agy"; return 0 ;;
+            3) SELECTED_TARGET="all"; return 0 ;;
+            0|q|Q|batal|cancel) return 1 ;;
+            *)
+                log_warn "Wajib pilih: 1 (OpenCode saja), 2 (AGY saja), 3 (Keduanya), atau 0 (Batal)."
+                ;;
+        esac
+    done
+}
+
+resolve_cli_target() {
+    local raw_target="${1:-}"
+    local lower_target
+    lower_target=$(echo "$raw_target" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')
+    SELECTED_TARGET=""
+    case "$lower_target" in
+        opencode|agy|all)
+            SELECTED_TARGET="$lower_target"
+            return 0
+            ;;
+        "")
+            if [ -t 0 ]; then
+                if prompt_target_tool "Pilih Target Integrasi AI (wajib pilih):"; then
+                    return 0
+                fi
+                log_warn "Dibatalkan (target tidak dipilih)."
+                exit 1
+            fi
+            log_err "Target wajib ditentukan (opencode, agy, atau all). Tidak lagi otomatis mengaktifkan keduanya."
+            log_info "Contoh: config.sh set <provider> <key> opencode   (atau: agy | all)"
+            exit 1
+            ;;
+        *)
+            log_err "Target tidak valid: '$raw_target'. Pilih: opencode, agy, atau all."
+            exit 1
+            ;;
+    esac
+}
+
 edit_provider_menu() {
     local p_id="$1"
     while true; do
@@ -2433,17 +2505,17 @@ wizard_menu() {
                 esac
 
                 if [ -n "$prov_id" ]; then
-                    echo ""
-                    echo -e "${BOLD}Pilih Target Integrasi AI:${RESET}"
-                    echo -e "  ${GREEN}1)${RESET} OpenCode (v1 & v2)      (Simpan ke ~/.config/opencode)"
-                    echo -e "  ${GREEN}2)${RESET} Antigravity CLI (agy)   (Simpan ke ~/.gemini/antigravity-cli)"
-                    echo -e "  ${GREEN}3)${RESET} Keduanya / Universal    (Direkomendasikan - OpenCode & agy)"
-                    read -r -p "Pilih target [1-3, default 3]: " t_choice
-                    case "$t_choice" in
-                        1) target_tool="opencode" ;;
-                        2) target_tool="agy" ;;
-                        *) target_tool="all" ;;
-                    esac
+                    if ! prompt_target_tool \
+                        "Pilih Target Integrasi AI (wajib pilih):" \
+                        "OpenCode saja (v1 & v2)      (Simpan ke ~/.config/opencode)" \
+                        "Antigravity CLI saja (agy)   (Simpan ke ~/.gemini/antigravity-cli)" \
+                        "Keduanya / Universal         (Aktif di OpenCode & agy)"; then
+                        log_warn "Penambahan provider dibatalkan (target tidak dipilih)."
+                        echo ""
+                        read -r -p "Tekan ENTER untuk kembali..." _ || true
+                        continue
+                    fi
+                    target_tool="$SELECTED_TARGET"
 
                     echo ""
                     echo -e "Masukkan API Key untuk ${BOLD}${CYAN}$prov_id${RESET}:"
@@ -2515,18 +2587,18 @@ wizard_menu() {
                 esac
 
                 if [ -n "$adv_prov" ]; then
-                    # 1. Pilih Target
-                    echo ""
-                    echo -e "${BOLD}1. Target Integrasi AI:${RESET}"
-                    echo -e "  ${GREEN}1)${RESET} OpenCode (v1 & v2)      (Simpan ke ~/.config/opencode/opencode.jsonc)"
-                    echo -e "  ${GREEN}2)${RESET} Antigravity CLI (agy)   (Simpan ke ~/.gemini/antigravity-cli/settings.json)"
-                    echo -e "  ${GREEN}3)${RESET} Keduanya / Universal    (Disinkronkan ke OpenCode & Antigravity agy)"
-                    read -r -p "Pilih target [1-3, default 3]: " adv_t_choice
-                    case "$adv_t_choice" in
-                        1) adv_target="opencode" ;;
-                        2) adv_target="agy" ;;
-                        *) adv_target="all" ;;
-                    esac
+                    # 1. Pilih Target (wajib eksplisit, tidak auto-aktif keduanya)
+                    if ! prompt_target_tool \
+                        "1. Target Integrasi AI (wajib pilih):" \
+                        "OpenCode saja (v1 & v2)      (Simpan ke ~/.config/opencode/opencode.jsonc)" \
+                        "Antigravity CLI saja (agy)   (Simpan ke ~/.gemini/antigravity-cli/settings.json)" \
+                        "Keduanya / Universal         (Aktif di OpenCode & Antigravity agy)"; then
+                        log_warn "Setup provider dibatalkan (target tidak dipilih)."
+                        echo ""
+                        read -r -p "Tekan ENTER untuk kembali..." _ || true
+                        continue
+                    fi
+                    adv_target="$SELECTED_TARGET"
 
                     # 2. Input API Key (atau gunakan yang sudah ada)
                     cur_key=$(run_python_helper "get" "$adv_prov")
@@ -2740,20 +2812,15 @@ wizard_menu() {
                     echo -e "  • OpenCode (v1/v2)       : ${cur_st_oc:-BELUM_DIATUR}"
                     echo -e "  • Antigravity CLI (agy)  : ${cur_st_agy:-BELUM_DIATUR}"
                     echo ""
-                    echo -e "${BOLD}Pilih Lingkup Aksi Status:${RESET}"
-                    echo -e "  ${GREEN}1)${RESET} OpenCode saja"
-                    echo -e "  ${MAGENTA}2)${RESET} Antigravity CLI (agy) saja"
-                    echo -e "  ${CYAN}3)${RESET} Keduanya (Universal)"
-                    echo -e "  ${YELLOW}0)${RESET} Batal"
-                    read -r -p "Pilihan lingkup [0-3, default 3]: " l_choice
-                    target_scope="all"
-                    case "$l_choice" in
-                        1) target_scope="opencode" ;;
-                        2) target_scope="agy" ;;
-                        3) target_scope="all" ;;
-                        0) target_scope="" ;;
-                        *) target_scope="all" ;;
-                    esac
+                    if ! prompt_target_tool \
+                        "Pilih Lingkup Aksi Status (wajib pilih):" \
+                        "OpenCode saja" \
+                        "Antigravity CLI (agy) saja" \
+                        "Keduanya (OpenCode & agy)"; then
+                        target_scope=""
+                    else
+                        target_scope="$SELECTED_TARGET"
+                    fi
 
                     if [ -n "$target_scope" ]; then
                         is_dis=$(run_python_helper "is_disabled" "$target_prov" "$target_scope")
@@ -2888,20 +2955,15 @@ wizard_menu() {
                     cur_del_target=$(echo "$p_del_info" | grep "^TARGET:" | cut -d':' -f2)
                     echo ""
                     echo -e "${BOLD}Target integrasi saat ini untuk '$del_prov': ${CYAN}${cur_del_target:-Universal}${RESET}"
-                    echo -e "${BOLD}Pilih Lingkup Penghapusan Provider:${RESET}"
-                    echo -e "  ${YELLOW}1)${RESET} Hapus dari OpenCode saja (Tetap ada di Antigravity agy)"
-                    echo -e "  ${YELLOW}2)${RESET} Hapus dari Antigravity (agy) saja (Tetap ada di OpenCode)"
-                    echo -e "  ${RED}3)${RESET} Hapus dari Keduanya / Seluruhnya (Hapus Total)"
-                    echo -e "  ${GREEN}0)${RESET} Batal"
-                    read -r -p "Pilihan penghapusan [0-3, default 3]: " del_scope_pick
-                    del_scope="all"
-                    case "$del_scope_pick" in
-                        1) del_scope="opencode" ;;
-                        2) del_scope="agy" ;;
-                        3) del_scope="all" ;;
-                        0) del_scope="" ;;
-                        *) del_scope="all" ;;
-                    esac
+                    if ! prompt_target_tool \
+                        "Pilih Lingkup Penghapusan Provider (wajib pilih):" \
+                        "Hapus dari OpenCode saja (Tetap ada di Antigravity agy)" \
+                        "Hapus dari Antigravity (agy) saja (Tetap ada di OpenCode)" \
+                        "Hapus dari Keduanya / Seluruhnya (Hapus Total)"; then
+                        del_scope=""
+                    else
+                        del_scope="$SELECTED_TARGET"
+                    fi
                     if [ -n "$del_scope" ]; then
                         read -r -p "Apakah Anda yakin ingin menghapus provider '$del_prov' [Lingkup: $del_scope]? (y/N): " confirm_del
                         if [[ "$confirm_del" =~ ^[Yy]$ ]]; then
@@ -2952,26 +3014,17 @@ wizard_menu() {
                 fi
 
                 if [ -n "$sel_tgt_prov" ]; then
-                    echo ""
-                    echo -e "${BOLD}Pilih Target Integrasi Baru untuk '$sel_tgt_prov':${RESET}"
-                    echo -e "  ${GREEN}1)${RESET} OpenCode saja (v1 & v2)      (Terapkan ke ~/.config/opencode, hapus dari agy)"
-                    echo -e "  ${MAGENTA}2)${RESET} Antigravity CLI saja (agy)   (Terapkan ke ~/.gemini/antigravity-cli, hapus dari opencode)"
-                    echo -e "  ${CYAN}3)${RESET} Keduanya / Universal         (Disinkronkan ke OpenCode & agy)"
-                    echo -e "  ${YELLOW}0)${RESET} Batal"
-                    read -r -p "Pilihan target baru [0-3]: " n_tgt_choice
-                    n_tgt=""
-                    case "$n_tgt_choice" in
-                        1) n_tgt="opencode" ;;
-                        2) n_tgt="agy" ;;
-                        3) n_tgt="all" ;;
-                        *) n_tgt="" ;;
-                    esac
-                    if [ -n "$n_tgt" ]; then
+                    if prompt_target_tool \
+                        "Pilih Target Integrasi Baru untuk '$sel_tgt_prov' (wajib pilih):" \
+                        "OpenCode saja (v1 & v2)      (Terapkan ke ~/.config/opencode, hapus dari agy)" \
+                        "Antigravity CLI saja (agy)   (Terapkan ke ~/.gemini/antigravity-cli, hapus dari opencode)" \
+                        "Keduanya / Universal         (Disinkronkan ke OpenCode & agy)"; then
+                        n_tgt="$SELECTED_TARGET"
                         run_python_helper "target" "$sel_tgt_prov" "$n_tgt" >/dev/null
                         log_ok "Target integrasi untuk '$sel_tgt_prov' berhasil diatur ke '$n_tgt'!"
                     fi
                     echo ""
-                    read -r -p "Tekan ENTER untuk kembali..." _
+                    read -r -p "Tekan ENTER untuk kembali..." _ || true
                 fi
                 ;;
 
@@ -3062,7 +3115,11 @@ case "$1" in
         fi
         ;;
     set)
-        # Usage: config.sh set <provider> <key|__NONE__|""> [target] [baseURL] [model] [apiMode] [name]
+        # Usage: config.sh set <provider> <key|__NONE__|""> <opencode|agy|all> [baseURL] [model] [apiMode] [name]
+        if [ -z "$2" ]; then
+            log_err "Penggunaan: config.sh set <provider> <key|__NONE__> <opencode|agy|all> [baseURL] [model] [apiMode] [name]"
+            exit 1
+        fi
         if [ "$#" -ge 3 ]; then
             key="$3"
         else
@@ -3070,7 +3127,8 @@ case "$1" in
             read -r -s key
             echo ""
         fi
-        target="${4:-all}"
+        resolve_cli_target "${4:-}"
+        target="$SELECTED_TARGET"
         base_url="${5:-}"
         model="${6:-}"
         api_mode="${7:-}"
@@ -3090,14 +3148,16 @@ case "$1" in
     set-advanced)
         # Direct CLI helper for advanced provider setup
         if [ "$#" -lt 3 ]; then
-            log_err "Penggunaan: config.sh set-advanced <provider> <key|__NONE__> [target] [baseURL] [model] [apiMode] [name]"
+            log_err "Penggunaan: config.sh set-advanced <provider> <key|__NONE__> <opencode|agy|all> [baseURL] [model] [apiMode] [name]"
             exit 1
         fi
-        res=$(run_python_helper "set" "$2" "${3:-__NONE__}" "${4:-all}" "${5:-}" "${6:-}" "${7:-}" "${8:-}")
+        resolve_cli_target "${4:-}"
+        target="$SELECTED_TARGET"
+        res=$(run_python_helper "set" "$2" "${3:-__NONE__}" "$target" "${5:-}" "${6:-}" "${7:-}" "${8:-}")
         if [[ "$res" == OK:* ]]; then
             masked=$(echo "$res" | cut -d':' -f2)
             [ "$masked" = "NO_KEY" ] && masked="Tanpa Key"
-            log_ok "Konfigurasi advanced provider '$2' disimpan ($masked)"
+            log_ok "Konfigurasi advanced provider '$2' disimpan ($masked) [Target: $target]"
         else
             log_err "Gagal: $res"
             exit 1
@@ -3229,8 +3289,8 @@ case "$1" in
         echo "  bash config.sh list                Tampilkan status provider, target & API Key"
         echo "  bash config.sh manual              Panduan & lokasi berkas untuk setting manual"
         echo "  bash config.sh info <provider>     Tampilkan detail lengkap endpoint & mode provider"
-        echo "  bash config.sh set <provider> <key|__NONE__> [target] [baseURL] [model] [apiMode] [name]"
-        echo "                                     Simpan provider (key kosong / __NONE__ = Tanpa Key)"
+        echo "  bash config.sh set <provider> <key|__NONE__> <opencode|agy|all> [baseURL] [model] [apiMode] [name]"
+        echo "                                     Simpan provider (target wajib; interaktif jika kosong di TTY)"
         echo "  bash config.sh import-curl [opencode|agy|all]"
         echo "                                     Import provider otomatis dari perintah cURL"
         echo "  bash config.sh target <provider> <opencode|agy|all>"

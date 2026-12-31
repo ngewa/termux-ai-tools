@@ -85,7 +85,9 @@ assert_output_contains "config.sh manual memuat panduan settings.json" "Antigrav
 echo -e "\n${BOLD}3. Penambahan Kredensial Provider Pengujian:${RESET}"
 TEST_PROV="groq"
 TEST_KEY="gsk_testdummyapikey1234567890abcdef"
-assert_output_contains "Set API Key untuk provider $TEST_PROV" "disimpan" "$CONFIG_BIN" set "$TEST_PROV" "$TEST_KEY"
+assert_output_contains "Set API Key untuk provider $TEST_PROV (target opencode)" "disimpan" "$CONFIG_BIN" set "$TEST_PROV" "$TEST_KEY" "opencode"
+assert_output_contains "Info $TEST_PROV hanya menargetkan opencode" "TARGET:opencode" "$CONFIG_BIN" info "$TEST_PROV"
+assert_output_contains "Info $TEST_PROV tidak mengaktifkan AGY" "STATUS_AGY:BELUM_DIATUR" "$CONFIG_BIN" info "$TEST_PROV"
 assert_output_contains "Get masked key untuk provider $TEST_PROV" "gsk_test...cdef" "$CONFIG_BIN" get "$TEST_PROV"
 assert_output_contains "Status $TEST_PROV sekarang AKTIF" "[ AKTIF ]" "$CONFIG_BIN" list
 
@@ -255,6 +257,62 @@ assert_output_contains "Import cURL keyless ke opencode" "berhasil diimpor" bash
 assert_output_contains "Hasil import cURL memiliki ID ovh & model Qwen3.8-27B" "MODEL:Qwen3.8-27B" "$CONFIG_BIN" info "ovh"
 assert_output_contains "Hasil import cURL berstatus Tanpa Key" "API_KEY:Tanpa Key" "$CONFIG_BIN" info "ovh"
 assert_output_contains "Bersihkan provider ovh hasil import" "dihapus" "$CONFIG_BIN" remove "ovh" "opencode"
+
+# Test 18: Target Wajib Dipilih (Tidak Auto-Aktif Keduanya)
+echo -e "\n${BOLD}18. Proteksi Target Wajib Dipilih (Tidak Auto-Aktif Keduanya):${RESET}"
+assert_output_contains "CLI set tanpa target menolak auto-all (non-TTY)" "Target wajib ditentukan" bash -c "\"$CONFIG_BIN\" set notargettest sk-test12345678 < /dev/null 2>&1 || true"
+assert_output_contains "Provider tanpa target tidak aktif di OpenCode" "STATUS_OPENCODE:BELUM_DIATUR" "$CONFIG_BIN" info "notargettest"
+assert_output_contains "Provider tanpa target tidak aktif di AGY" "STATUS_AGY:BELUM_DIATUR" "$CONFIG_BIN" info "notargettest"
+assert_output_contains "CLI set target invalid ditolak" "Target tidak valid" bash -c "\"$CONFIG_BIN\" set badtargettest sk-test12345678 bogus < /dev/null 2>&1 || true"
+assert_output_contains "CLI set-advanced tanpa target menolak auto-all (non-TTY)" "Target wajib ditentukan" bash -c "\"$CONFIG_BIN\" set-advanced notargetadv sk-test12345678 < /dev/null 2>&1 || true"
+
+# Wizard Menu 2: Enter kosong wajib re-prompt, 0 = batal (tidak menyimpan)
+wiz_cancel_out=$(printf '2\n1\n\n0\n\n0\n' | "$CONFIG_BIN" 2>&1 || true)
+wiz_cancel_clean=$(clean_ansi "$wiz_cancel_out")
+if [[ "$wiz_cancel_clean" == *"Wajib pilih:"* && "$wiz_cancel_clean" == *"dibatalkan"* ]]; then
+    echo -e "  [${GREEN}PASS${RESET}] Wizard Menu 2: Enter kosong tidak default ke keduanya & 0 membatalkan"
+    PASSED=$((PASSED + 1))
+else
+    echo -e "  [${RED}FAIL${RESET}] Wizard Menu 2: Enter kosong tidak default ke keduanya & 0 membatalkan"
+    FAILED=$((FAILED + 1))
+fi
+assert_output_contains "Wizard Menu 2 batal tidak mengaktifkan google di OpenCode" "STATUS_OPENCODE:BELUM_DIATUR" "$CONFIG_BIN" info "google"
+assert_output_contains "Wizard Menu 2 batal tidak mengaktifkan google di AGY" "STATUS_AGY:BELUM_DIATUR" "$CONFIG_BIN" info "google"
+
+# Wizard Menu 2: Enter kosong lalu 1 -> hanya OpenCode
+printf '2\n1\n\n1\nsk-wizoc1234567890\nn\n\n0\n' | "$CONFIG_BIN" >/dev/null 2>&1 || true
+assert_output_contains "Wizard Menu 2 pilih 1 hanya set target opencode" "TARGET:opencode" "$CONFIG_BIN" info "google"
+assert_output_contains "Wizard Menu 2 pilih 1 aktif di OpenCode" "STATUS_OPENCODE:AKTIF" "$CONFIG_BIN" info "google"
+assert_output_contains "Wizard Menu 2 pilih 1 tidak aktif di AGY" "STATUS_AGY:BELUM_DIATUR" "$CONFIG_BIN" info "google"
+assert_output_contains "Bersihkan google hasil wizard Menu 2" "dihapus" "$CONFIG_BIN" remove "google" "opencode"
+
+# Wizard Menu 3: Enter kosong lalu 2 -> hanya AGY
+printf '3\n6\n\n2\nsk-wizagy1234567890\n\n\n\nn\nn\n\n0\n' | "$CONFIG_BIN" >/dev/null 2>&1 || true
+assert_output_contains "Wizard Menu 3 pilih 2 hanya set target agy" "TARGET:agy" "$CONFIG_BIN" info "groq"
+assert_output_contains "Wizard Menu 3 pilih 2 aktif di AGY" "STATUS_AGY:AKTIF" "$CONFIG_BIN" info "groq"
+assert_output_contains "Wizard Menu 3 pilih 2 tidak aktif di OpenCode" "STATUS_OPENCODE:BELUM_DIATUR" "$CONFIG_BIN" info "groq"
+
+# Wizard Menu 5 & Menu 10: Enter kosong wajib re-prompt, 0 = batal (tidak ubah/hapus keduanya)
+wiz_m5_out=$(printf '5\n6\n\n0\n\n0\n' | "$CONFIG_BIN" 2>&1 || true)
+if [[ "$(clean_ansi "$wiz_m5_out")" == *"Wajib pilih:"* ]]; then
+    echo -e "  [${GREEN}PASS${RESET}] Wizard Menu 5: Enter kosong wajib pilih lingkup"
+    PASSED=$((PASSED + 1))
+else
+    echo -e "  [${RED}FAIL${RESET}] Wizard Menu 5: Enter kosong wajib pilih lingkup"
+    FAILED=$((FAILED + 1))
+fi
+assert_output_contains "Wizard Menu 5 batal membiarkan groq AGY tetap AKTIF" "STATUS_AGY:AKTIF" "$CONFIG_BIN" info "groq"
+
+wiz_m10_out=$(printf '10\ngroq\n\n0\n\n0\n' | "$CONFIG_BIN" 2>&1 || true)
+if [[ "$(clean_ansi "$wiz_m10_out")" == *"Wajib pilih:"* ]]; then
+    echo -e "  [${GREEN}PASS${RESET}] Wizard Menu 10: Enter kosong wajib pilih lingkup hapus"
+    PASSED=$((PASSED + 1))
+else
+    echo -e "  [${RED}FAIL${RESET}] Wizard Menu 10: Enter kosong wajib pilih lingkup hapus"
+    FAILED=$((FAILED + 1))
+fi
+assert_output_contains "Wizard Menu 10 batal membiarkan groq AGY tetap AKTIF" "STATUS_AGY:AKTIF" "$CONFIG_BIN" info "groq"
+assert_output_contains "Bersihkan groq hasil wizard Menu 3" "dihapus" "$CONFIG_BIN" remove "groq" "agy"
 
 # Final Summary
 echo -e "\n${BOLD}==================================================${RESET}"

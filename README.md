@@ -169,8 +169,8 @@ config.sh opencode           # Kelola langsung provider yang konek ke OpenCode
 config.sh agy                # Kelola langsung provider yang konek ke Antigravity CLI
 config.sh tool-list [tool]   # Daftar provider yang konek ke target (opencode/agy)
 config.sh list               # Tampilkan tabel status provider aktif, masked key, dan model
-config.sh set <provider>     # Simpan API key (input disembunyikan untuk privasi)
-config.sh set <prov> <key>   # Simpan API key secara langsung
+config.sh set <provider>     # Simpan API key (interaktif pilih target OpenCode / AGY / Keduanya)
+config.sh set <prov> <key> <opencode|agy|all> # Simpan API key ke target tertentu (wajib pilih)
 config.sh get <provider>     # Tampilkan masked key untuk provider tertentu
 config.sh remove <provider>  # Hapus kredensial API key provider (opencode, agy, atau all)
 config.sh model              # Tampilkan model default OpenCode yang aktif saat ini
@@ -540,8 +540,8 @@ aiconfig
 | `config.sh manual` (atau `paths`) | Menampilkan panduan komprehensif, struktur JSON, izin berkas (chmod), dan menu buka berkas konfigurasi di terminal text editor |
 | `config.sh info <provider>` | Menampilkan detail lengkap parameter provider (Target, Base URL, Model, API Mode, Status OpenCode, Status AGY, Key) |
 | `config.sh target <provider> <opencode\|agy\|all>` | Mengatur target penerapan provider ke OpenCode saja, Antigravity (agy) saja, atau keduanya (Universal) |
-| `config.sh set <provider> <key> [target] [baseURL] [model] [apiMode]` | Menyimpan konfigurasi provider lanjutan ke OpenCode v1/v2 dan/atau Antigravity agy |
-| `config.sh set-advanced <provider> <key> [target] [baseURL] [model] [apiMode]` | Alias langsung konfigurasi lanjutan via CLI |
+| `config.sh set <provider> <key> <opencode\|agy\|all> [baseURL] [model] [apiMode]` | Menyimpan konfigurasi provider ke target wajib (`opencode`, `agy`, atau `all`; interaktif di TTY jika dikosongkan) |
+| `config.sh set-advanced <provider> <key> <opencode\|agy\|all> [baseURL] [model] [apiMode]` | Alias langsung konfigurasi lanjutan via CLI dengan target eksplisit |
 | `config.sh edit <provider> [target] [baseURL] [model] [apiMode] [key]` | Mengubah/mengedit konfigurasi provider yang sudah terpasang |
 | `config.sh edit-field <provider> <target\|baseurl\|model\|mode\|key> <val>` | Mengedit nilai spesifik parameter provider secara langsung |
 | `config.sh enable <provider> [target]` | Mengaktifkan provider (opsional spesifik `opencode`, `agy`, atau `all`) |
