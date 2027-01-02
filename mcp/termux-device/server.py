@@ -660,6 +660,9 @@ def _record_prompt_baseline(conv_id=None, groups=None, state_path=None, started_
     now_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
     with _usage_state_lock(state_path):
         state = _load_usage_state(state_path)
+        conv_last_notify = state.get("conv_last_notify")
+        if not isinstance(conv_last_notify, dict):
+            conv_last_notify = {}
         for gname, buckets in group_buckets.items():
             gstate = state["groups"].get(gname)
             if not isinstance(gstate, dict):
@@ -667,9 +670,17 @@ def _record_prompt_baseline(conv_id=None, groups=None, state_path=None, started_
             latest = gstate.get("latest") if isinstance(gstate.get("latest"), dict) else None
             latest_epoch = float(latest.get("epoch") or 0.0) if latest else 0.0
 
-            # Jangan timpa baseline jika task sudah keburu selesai setelah hook dimulai
-            if latest and latest_epoch >= hook_started and groups is None and reused_groups is None:
-                continue
+            # Jangan timpa baseline jika task yang sama sudah keburu selesai setelah hook dimulai
+            if groups is None and reused_groups is None:
+                if key != "_global":
+                    conv_done = float(conv_last_notify.get(key) or 0.0)
+                    if conv_done >= hook_started:
+                        continue
+                    latest_turn = str(latest.get("turn_key") or "") if latest else ""
+                    if not conv_done and latest and latest_turn.startswith(f"{key}:") and latest_epoch >= hook_started:
+                        continue
+                elif latest and latest_epoch >= hook_started:
+                    continue
 
             pbs = gstate.get("prompt_baselines")
             if not isinstance(pbs, dict):
@@ -688,7 +699,7 @@ def _record_prompt_baseline(conv_id=None, groups=None, state_path=None, started_
             if not latest:
                 gstate["latest"] = {
                     "timestamp": now_iso,
-                    "epoch": time.time(),
+                    "epoch": hook_started,
                     "turn_key": "",
                     "buckets": buckets,
                 }
@@ -720,20 +731,47 @@ def _compute_usage_summary(groups, model_slug="", model_name="", turn_key=None, 
 
         latest = gstate.get("latest") if isinstance(gstate.get("latest"), dict) else None
         turn_baseline = gstate.get("turn_baseline") if isinstance(gstate.get("turn_baseline"), dict) else None
+        turn_baselines = gstate.get("turn_baselines") if isinstance(gstate.get("turn_baselines"), dict) else {}
         pbs = gstate.get("prompt_baselines") if isinstance(gstate.get("prompt_baselines"), dict) else {}
+        conv_last_notify = state.get("conv_last_notify")
+        if not isinstance(conv_last_notify, dict):
+            conv_last_notify = {}
 
         prompt_entry = pbs.get(pb_key) if pb_key and isinstance(pbs.get(pb_key), dict) else None
         global_entry = pbs.get("_global") if isinstance(pbs.get("_global"), dict) else None
-        pb_candidate = prompt_entry or global_entry
-        pb_is_fresh = False
-        if isinstance(pb_candidate, dict) and pb_candidate.get("buckets"):
-            latest_epoch = float(latest.get("epoch") or 0.0) if latest else 0.0
-            pb_started = float(pb_candidate.get("started_at") or 0.0)
-            pb_is_fresh = (not latest) or (pb_started >= latest_epoch)
+        latest_epoch = float(latest.get("epoch") or 0.0) if latest else 0.0
+        latest_turn_key = str(latest.get("turn_key") or "") if latest else ""
 
-        if turn_key and latest and latest.get("turn_key") == turn_key and turn_baseline:
-            prev_source = turn_baseline
-            baseline_source = turn_baseline.get("source") or "previous_notify"
+        prompt_is_fresh = False
+        if isinstance(prompt_entry, dict) and prompt_entry.get("buckets"):
+            pb_started = float(prompt_entry.get("started_at") or 0.0)
+            if pb_key in conv_last_notify:
+                prompt_is_fresh = pb_started >= float(conv_last_notify.get(pb_key) or 0.0)
+            elif latest and latest_turn_key.startswith(f"{pb_key}:"):
+                prompt_is_fresh = pb_started >= latest_epoch
+            else:
+                prompt_is_fresh = True
+
+        global_is_fresh = False
+        if isinstance(global_entry, dict) and global_entry.get("buckets"):
+            g_started = float(global_entry.get("started_at") or 0.0)
+            global_is_fresh = (not latest) or (g_started >= latest_epoch)
+
+        pb_candidate = prompt_entry if prompt_is_fresh else (global_entry if global_is_fresh else None)
+        pb_is_fresh = pb_candidate is not None
+        used_global_pb = pb_is_fresh and (pb_candidate is global_entry)
+
+        matched_turn_baseline = None
+        if turn_key:
+            if isinstance(turn_baselines.get(turn_key), dict):
+                matched_turn_baseline = turn_baselines[turn_key]
+            elif turn_baseline and turn_baseline.get("turn_key") == turn_key:
+                matched_turn_baseline = turn_baseline
+
+        if matched_turn_baseline:
+            prev_source = matched_turn_baseline
+            baseline_source = matched_turn_baseline.get("source") or "previous_notify"
+            turn_baseline = matched_turn_baseline
         elif pb_is_fresh:
             prev_source = pb_candidate
             baseline_source = "prompt_hook"
@@ -788,16 +826,41 @@ def _compute_usage_summary(groups, model_slug="", model_name="", turn_key=None, 
             }
 
         if persist:
-            if pb_key and pb_key in pbs and pb_is_fresh:
-                pbs.pop(pb_key, None)
+            if pb_key:
+                conv_last_notify[pb_key] = now_epoch
+                if len(conv_last_notify) > 60:
+                    oldest_conv = sorted(conv_last_notify.items(), key=lambda kv: float(kv[1] or 0.0))
+                    for old_c, _ in oldest_conv[: len(conv_last_notify) - 40]:
+                        conv_last_notify.pop(old_c, None)
+                state["conv_last_notify"] = conv_last_notify
+
+            if turn_key:
+                turn_baselines.pop(turn_key, None)
+                turn_baselines[turn_key] = turn_baseline
+                if len(turn_baselines) > 20:
+                    for dk in list(turn_baselines.keys())[:-15]:
+                        turn_baselines.pop(dk, None)
+
             all_buckets = _extract_groups_buckets(groups)
+            for gname, gs in state["groups"].items():
+                if not isinstance(gs, dict) or not isinstance(gs.get("prompt_baselines"), dict):
+                    continue
+                gpbs = gs["prompt_baselines"]
+                if pb_key and pb_key in gpbs:
+                    entry = gpbs.get(pb_key)
+                    if not isinstance(entry, dict) or float(entry.get("started_at") or 0.0) <= now_epoch:
+                        gpbs.pop(pb_key, None)
+                if used_global_pb:
+                    gpbs.pop("_global", None)
+
             for gname, buckets in all_buckets.items():
                 gs = state["groups"].get(gname)
                 if not isinstance(gs, dict):
                     gs = {}
                 if gname == group_name:
                     gs["turn_baseline"] = turn_baseline
-                    gs["prompt_baselines"] = pbs
+                    if turn_key:
+                        gs["turn_baselines"] = turn_baselines
                 gs["latest"] = {
                     "timestamp": now_iso,
                     "epoch": now_epoch,
@@ -855,11 +918,11 @@ def _format_usage_lines(usage_summary):
             primary_rem = f"{label} {rem:.2f}%"
 
         if delta is not None:
-            task_part = f"task ini -{delta:.2f}%"
+            task_part = f"{delta:.2f}%"
         elif was_reset:
             task_part = "baru reset"
         else:
-            task_part = "task ini —"
+            task_part = "—"
 
         parts = [f"{label}: sisa {rem:.2f}%", task_part]
         reset_at = _format_reset_time(b.get("reset_time"))
